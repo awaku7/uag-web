@@ -44,11 +44,15 @@ ROOM_FIELDS = (
     "lang",
     "history",
     "history_initialized",
+    "pending_initial_prompt",
     "portable_history",
     "responses_state",
     "tool_context",
     "agent_state_manager",
     "mcp_request_generation",
+    "skill_reset_generation",
+    "skill_activation_snapshot",
+    "skill_activation_seq",
     "image_session",
     "_worker_tool_names",
     "_worker_parent_tool_names",
@@ -248,6 +252,9 @@ def _pooled_worker_entry(
             execution_profile=execution_profile,
         )
     finally:
+        # The per-turn finish only flushes in pooled mode; the process
+        # backend is shut down once, when this worker exits.
+        _shutdown_worker_observability()
         # The session store is detached once, when this worker exits;
         # turns keep it open for the next turn of the same room.
         _close_worker_session_store()
@@ -342,6 +349,63 @@ def _pooled_worker_loop(
             return
 
 
+def _initialize_worker_observability(settings) -> bool:
+    """Initialize the same resolved OTel policy in an isolated Room worker."""
+    if settings is None:
+        return False
+    try:
+        from uagent.runtime.observability.bootstrap import initialize_observability
+
+        initialize_observability(settings)
+        return True
+    except Exception:
+        return False
+
+
+def _finish_worker_observability(
+    send, *, initialized: bool, pooled: bool = False
+) -> None:
+    """Flush child spans and report the process-local export outcome to parent.
+
+    A pooled worker keeps its process-level backend across turns, so it
+    only flushes here; the worker loop shuts the backend down when the
+    worker exits. A one-shot worker shuts the backend down because its
+    process is about to end.
+    """
+    if not initialized:
+        return
+    try:
+        from uagent.runtime.observability.bootstrap import get_observability_backend
+        from uagent.runtime.observability.delivery_status import (
+            delivery_status_snapshot,
+        )
+
+        backend = get_observability_backend()
+        if pooled:
+            force_flush = getattr(backend, "force_flush", None)
+            if callable(force_flush):
+                force_flush()
+        else:
+            shutdown = getattr(backend, "shutdown", None)
+            if callable(shutdown):
+                shutdown()
+        send({"otel_status": delivery_status_snapshot()})
+    except Exception:
+        pass
+
+
+def _shutdown_worker_observability() -> None:
+    """Shut the process-level backend down once, at pooled worker exit."""
+    try:
+        from uagent.runtime.observability.bootstrap import get_observability_backend
+
+        shutdown = getattr(get_observability_backend(), "shutdown", None)
+        if callable(shutdown):
+            shutdown()
+    except Exception:
+        pass
+
+
 def _detach_worker_session_store(core) -> None:
     """Detach a worker's session store, restoring the log callback.
 
@@ -368,6 +432,22 @@ def _close_worker_session_store() -> None:
         pass
 
 
+def _apply_worker_observability_status(snapshot) -> None:
+    """Mirror a trusted child status into the Web server's :otel snapshot."""
+    if not isinstance(snapshot, dict):
+        return
+    state = snapshot.get("state")
+    enabled = snapshot.get("enabled")
+    if not isinstance(state, str) or not isinstance(enabled, bool):
+        return
+    try:
+        from uagent.runtime.observability.delivery_status import update_delivery_status
+
+        update_delivery_status(state, enabled=enabled)
+    except Exception:
+        pass
+
+
 def _child_turn(
     connection, payload, *, pooled: bool = False, pending_payloads=None
 ) -> None:
@@ -382,7 +462,7 @@ def _child_turn(
     from uagent import core
     from uagent.decision.settings import configure_decision_settings
     from uagent.runtime.session_store import attach_opt_in_session_store
-    from uagent.tools._genre_control_util import enable_single_tool
+    from uagent.tools._tool_load_util import enable_single_tool
     from .agent_worker import run_agent_worker
     from .init import init_web
     from .rooms import WebRoom, web_manager
@@ -397,6 +477,10 @@ def _child_turn(
 
     configure_decision_settings(cli_provider=payload["decision_provider"])
     set_display_reasoning(payload["display_reasoning"])
+
+    observability_initialized = _initialize_worker_observability(
+        payload.get("observability_settings")
+    )
     send_lock = threading.Lock()
     finished = threading.Event()
 
@@ -645,7 +729,7 @@ def _child_turn(
             ):
                 if hasattr(core, name):
                     setattr(room, name, getattr(core, name))
-        from uagent.tools._genre_control_util import get_enabled_tool_names
+        from uagent.tools._tool_load_util import get_enabled_tool_names
 
         room._worker_tool_names = get_enabled_tool_names()
         room._worker_parent_tool_names = payload["parent_tools"]
@@ -664,6 +748,9 @@ def _child_turn(
             # and a second concurrent reader could swallow the next
             # payload into that queue while the loop blocks on recv().
             controls_thread.join(5)
+        _finish_worker_observability(
+            send, initialized=observability_initialized, pooled=pooled
+        )
         if sandbox_rpc_client is not None:
             sandbox_rpc_client.close_all()
             try:
@@ -1061,6 +1148,7 @@ class RoomWorkerPool:
         from uagent.i18n import _
         from uagent.decision.settings import get_decision_settings
         from uagent.util_mode import get_display_reasoning
+        from uagent.runtime.observability.settings import get_observability_settings
         from .agent_worker import (
             _ensure_public_room_session,
             _web_turn_execution_context,
@@ -1142,7 +1230,7 @@ class RoomWorkerPool:
             ) == "local_trusted" and not bool(
                 getattr(web_manager, "sandbox_enabled", False)
             ):
-                from uagent.tools._genre_control_util import get_enabled_tool_names
+                from uagent.tools._tool_load_util import get_enabled_tool_names
 
                 parent_tools = get_enabled_tool_names()
                 tool_names = (
@@ -1160,6 +1248,7 @@ class RoomWorkerPool:
                 "request_lang": kwargs.get("request_lang"),
                 "decision_provider": get_decision_settings().provider,
                 "display_reasoning": get_display_reasoning(),
+                "observability_settings": get_observability_settings(),
                 "input": user_input,
                 "attachments": attachments,
                 "core": {
@@ -1338,6 +1427,8 @@ class RoomWorkerPool:
                         state_received = True
                     elif "event" in value and isinstance(value["event"], dict):
                         self._relay(room, value["event"])
+                    elif "otel_status" in value:
+                        _apply_worker_observability_status(value["otel_status"])
                     elif "turn_complete" in value:
                         turn_complete_received = True
                     elif "ready" in value:
@@ -1472,6 +1563,7 @@ class RoomWorkerPool:
             elif kind == "human_ask":
                 room.human_ask_pending = True
                 room.human_ask_message = event["message"]
+                room.human_ask_choices = list(event.get("choices") or [])
                 room.human_ask_is_password = event.get("is_password", False)
                 room._human_ask_expected_principal_id = str(ask_principal_id or "")
                 room.human_ask_job_id = str(ask_job_id or "")
