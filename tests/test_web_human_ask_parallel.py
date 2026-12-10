@@ -75,6 +75,51 @@ def test_web_human_ask_keeps_different_rooms_parallel(monkeypatch):
         assert second.result(timeout=5) == "room-b:second"
 
 
+def test_web_human_ask_event_message_includes_choices():
+    # The browser confirmation dialog renders only the event message, so
+    # the formatted choices must travel inside it (and in the room state
+    # used to restore the modal after reconnect), not only in `choices`.
+    import asyncio
+    import json
+
+    room = WebRoom("room-choices")
+    loop = asyncio.new_event_loop()
+    loop_thread = threading.Thread(target=loop.run_forever, daemon=True)
+    loop_thread.start()
+    room.loop = loop
+    captured = {}
+
+    async def fake_broadcast(payload, _connections=None):
+        captured.update(payload)
+
+    room.broadcast = fake_broadcast  # type: ignore[method-assign]
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(
+                io.web_human_ask,
+                room,
+                {"message": "Pick one", "choices": ["Red", "Blue"]},
+            )
+            deadline = threading.Event()
+            for _ in range(50):
+                if captured:
+                    break
+                deadline.wait(0.1)
+            assert captured.get("type") == "human_ask"
+            assert "Red" in captured["message"]
+            assert "Blue" in captured["message"]
+            assert captured["choices"] == ["Red", "Blue"]
+            assert room.human_ask_message == captured["message"]
+            room.human_ask_result = "Red"
+            room.human_ask_sync_event.set()
+            result = json.loads(future.result(timeout=5))
+            assert result["user_reply"] == "Red"
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        loop_thread.join(timeout=5)
+        loop.close()
+
+
 def test_parallel_context_propagates_web_room_and_locale():
     room = WebRoom("room-a")
     room.lang = "ja"
