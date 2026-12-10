@@ -52,11 +52,11 @@ def test_process_worker_turn_locale_does_not_leak_into_shared_room(
     monkeypatch, tmp_path
 ):
     from uagent import core
-    from uagent.tools import _genre_control_util
+    from uagent.tools import _tool_load_util
 
     monkeypatch.setattr(core, "session_store", None, raising=False)
     monkeypatch.setattr(core, "auto_pilot_active", False, raising=False)
-    monkeypatch.setattr(_genre_control_util, "get_enabled_tool_names", lambda: [])
+    monkeypatch.setattr(_tool_load_util, "get_enabled_tool_names", lambda: [])
 
     room = WebRoom("room-locale")
     room.lang = "ar"

@@ -10,10 +10,11 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 classifiers = ["Programming Language :: Python :: 3", "Operating System :: OS Independent"]
-# Development pin: accepted main with PR #330; no core source changes.
+# Development pin: main at 689e6d8 (uag 0.8.14), which includes the
+# accepted host callback API from PR #330; no core source changes.
 # Replace the VCS dependency with a released version before publishing to PyPI.
 dependencies = [
-  "uag[core,web] @ git+https://github.com/awaku7/agentcli.git@71c5cd7757b3d7f35f292986b06a4596a08eb58f",
+  "uag[core,web] @ git+https://github.com/awaku7/agentcli.git@689e6d8e1c0eb20e2fe9ffc5d99ed68c48411e69",
   "fastapi>=0.115",
   "uvicorn>=0.34",
   "httpx>=0.28.1",
