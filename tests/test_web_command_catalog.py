@@ -92,20 +92,22 @@ def test_command_catalog_rejects_room_without_access(monkeypatch):
 
 
 def test_dynamic_catalog_does_not_include_callable_handlers(monkeypatch):
+    from uagent.tools import _dynamic_commands
+
     monkeypatch.setattr(tools, "_ensure_loaded", lambda: None)
-    monkeypatch.setattr(
-        tools,
-        "_DYNAMIC_COMMANDS",
-        {
-            "sample": {
-                "run": {
-                    "handler": lambda _arg: "secret",
-                    "help_text": "Run",
-                    "usage": ":sample run",
-                }
+    sample_commands = {
+        "sample": {
+            "run": {
+                "handler": lambda _arg: "secret",
+                "help_text": "Run",
+                "usage": ":sample run",
             }
-        },
-    )
+        }
+    }
+    monkeypatch.setattr(tools, "_DYNAMIC_COMMANDS", sample_commands)
+    # Core moved the registry into the _dynamic_commands submodule; the
+    # catalog reads that module's dict, so patch it there as well.
+    monkeypatch.setattr(_dynamic_commands, "_DYNAMIC_COMMANDS", sample_commands)
     catalog = tools.get_dynamic_command_catalog()
     assert catalog == [
         {

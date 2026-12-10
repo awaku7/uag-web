@@ -49,12 +49,23 @@ def _manager(**overrides) -> SubAgentJobManager:
 
 
 def test_web_job_runtime_is_bound_to_the_authenticated_room(monkeypatch):
+    from uagent.runtime.sub_agent_job_access import (
+        register_web_job_runtime_resolver,
+    )
     from uag_web.rooms import (
         WebRoom,
+        _resolve_host_job_runtime,
         set_context_web_room,
         reset_context_web_room,
     )
     from uag_web.rooms import web_manager
+
+    # The resolver is a single process-global slot. Core modules
+    # (skill_history, hooks_engine) import core's own web_impl.rooms,
+    # whose import registers core's resolver and overwrites this
+    # host's when another test ran first; re-register ours so this
+    # test measures the uag-web resolver regardless of test order.
+    register_web_job_runtime_resolver(_resolve_host_job_runtime)
 
     room = WebRoom("room-a")
     room.session_id = "private-session-a"

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -64,14 +65,14 @@ def test_tool_result_status_classifies_common_results() -> None:
     assert _tool_result_status({"timeout": False, "ok": False}) == "failed"
     assert _tool_result_status({"timed_out": False, "cancelled": False}) == "success"
     assert _tool_result_status("[tool runtime error] failed") == "failed"
-    assert _tool_result_status("[tool argument error] bad alias") == "failed"
+    assert _tool_result_status("[tool argument error] bad alias") == "invalid_args"
     assert _tool_result_status("[tool error] unknown tool") == "failed"
     assert _tool_result_status("  Error: plugin failed") == "failed"
     assert _tool_result_status("エラー: コマンドを実行できません") == "failed"
-    assert _tool_result_status("[ツール引数エラー] 引数不正") == "failed"
+    assert _tool_result_status("[ツール引数エラー] 引数不正") == "invalid_args"
     assert _tool_result_status("[ツール実行時エラー] 実行失敗") == "failed"
     assert _tool_result_status("[get_env error] missing") == "failed"
-    assert _tool_result_status("[tool policy] confirmation denied") == "failed"
+    assert _tool_result_status("[tool policy] confirmation denied") == "policy"
     assert _tool_result_status({"status": "blocked"}) == "failed"
     assert _tool_result_status({"status": "timed_out"}) == "timeout"
     assert _tool_result_status("timeout: tool request expired") == "timeout"
@@ -116,23 +117,10 @@ def test_translated_tool_errors_keep_explicit_status(monkeypatch) -> None:
     assert getattr(complete, "_uag_execution_status", None) is None
 
 
-def test_powershell_truncation_keeps_localized_failure_status(monkeypatch) -> None:
+def test_powershell_truncation_bounds_payload_and_marks_failure(monkeypatch) -> None:
     from uagent.runtime.history import truncate_output
-    from uagent.tools import i18n_helper, pwsh_exec_tool
+    from uagent.tools import pwsh_exec_tool
 
-    monkeypatch.setattr(i18n_helper, "get_locale", lambda: "fr")
-    monkeypatch.setattr(
-        i18n_helper,
-        "_load_tool_dict",
-        lambda _path: {
-            "fr": {
-                "err.returncode": (
-                    "[Erreur pwsh_exec] returncode=%(code)s\\nSTDOUT:\\n"
-                    "%(stdout)s\\nSTDERR:\\n%(stderr)s"
-                )
-            }
-        },
-    )
     monkeypatch.setattr(pwsh_exec_tool.shutil, "which", lambda shell: shell)
     monkeypatch.setattr(pwsh_exec_tool, "decide_cmd_exec", None)
     monkeypatch.setattr(
@@ -145,17 +133,20 @@ def test_powershell_truncation_keeps_localized_failure_status(monkeypatch) -> No
         ),
     )
     monkeypatch.setattr(
-        pwsh_exec_tool.subprocess,
-        "run",
+        pwsh_exec_tool,
+        "run_interruptible",
         lambda **kwargs: SimpleNamespace(
             returncode=7, stdout="x" * 400_100, stderr="error"
         ),
     )
 
     result = pwsh_exec_tool.run_tool({"command": "example"})
-    assert result.startswith("[Erreur pwsh_exec]")
-    assert "[pwsh_exec truncated:" in result
-    assert getattr(result, "_uag_execution_status", None) == "failed"
+    payload = json.loads(result)
+    assert payload["ok"] is False
+    assert payload["d"]["returncode"] == 7
+    assert "[pwsh_exec truncated:" in payload["d"]["stdout"]
+    assert len(payload["d"]["stdout"]) < 400_100
+    assert _tool_result_status(payload) == "failed"
 
 
 def test_display_mode_parsing_covers_default_and_localized() -> None:
@@ -278,7 +269,7 @@ def test_web_tool_trace_uses_the_cli_description_without_raw_results(
     monkeypatch.setattr(core, "_is_web", True, raising=False)
     monkeypatch.setattr(core, "IS_GUI", False, raising=False)
     monkeypatch.setattr(rooms, "get_context_web_room", lambda: room)
-    monkeypatch.setattr(tools_pkg, "_spinner_stop_quietly", lambda: None)
+    monkeypatch.setattr(tools_pkg._trace, "_spinner_stop_quietly", lambda: None)
     monkeypatch.setitem(
         tools_pkg._TOOL_DESCRIBERS,
         "web_trace_probe",
@@ -309,7 +300,7 @@ def test_web_tool_trace_does_not_fallback_to_other_rooms(
     monkeypatch.setattr(core, "_is_web", True, raising=False)
     monkeypatch.setattr(rooms, "get_context_web_room", lambda: None)
     monkeypatch.setattr(rooms._thread_ctx, "room", None, raising=False)
-    monkeypatch.setattr(tools_pkg, "_spinner_stop_quietly", lambda: None)
+    monkeypatch.setattr(tools_pkg._trace, "_spinner_stop_quietly", lambda: None)
 
     tools_pkg._emit_tool_trace("web_trace_probe", {"path": "src/example.py"})
 
@@ -321,8 +312,9 @@ def test_read_file_describer_is_localized(monkeypatch) -> None:
 
     monkeypatch.setattr(i18n_helper, "get_locale", lambda: "ja")
     text = read_file_tool.describe({"filename": "src/a.py"})
-    assert "src/a.py" in text
-    assert read_file_tool.describe({}).count("?") == 1
+    assert "src/a.py" not in text
+    assert "読み取ります" in text
+    assert read_file_tool.describe({}).count("?") == 0
 
 
 def test_apply_patch_describer_includes_target_paths() -> None:
