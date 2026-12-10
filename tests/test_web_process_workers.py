@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from uagent.runtime.session_store import SessionStore, attach_opt_in_session_store
-from uag_web.process_workers import RoomWorkerPool
+from uag_web.process_workers import RoomWorkerPool, _finish_worker_observability
 from uag_web.rooms import WebRoom
 
 
@@ -1729,3 +1729,38 @@ def test_relay_copies_human_ask_choices_to_parent_room():
     )
     assert room.human_ask_pending
     assert room.human_ask_choices == ["Red", "Blue"]
+
+
+def test_finish_worker_observability_pooled_flushes_without_shutdown(monkeypatch):
+    from uagent.runtime.observability import bootstrap, delivery_status
+
+    class _Backend:
+        def __init__(self):
+            self.flushed = False
+            self.shutdown_called = False
+
+        def force_flush(self, timeout_millis=30_000):
+            self.flushed = True
+            return True
+
+        def shutdown(self):
+            self.shutdown_called = True
+
+    backend = _Backend()
+    monkeypatch.setattr(bootstrap, "get_observability_backend", lambda: backend)
+    monkeypatch.setattr(
+        delivery_status,
+        "delivery_status_snapshot",
+        lambda: {"state": "ok", "enabled": True},
+    )
+    sent = []
+    _finish_worker_observability(sent.append, initialized=True, pooled=True)
+    assert backend.flushed
+    assert not backend.shutdown_called
+    assert sent == [{"otel_status": {"state": "ok", "enabled": True}}]
+
+    backend2 = _Backend()
+    monkeypatch.setattr(bootstrap, "get_observability_backend", lambda: backend2)
+    _finish_worker_observability(sent.append, initialized=True)
+    assert backend2.shutdown_called
+    assert not backend2.flushed
