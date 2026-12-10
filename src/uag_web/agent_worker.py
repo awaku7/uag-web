@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from dataclasses import replace as dataclass_replace
 import os
 import time
@@ -23,12 +24,16 @@ from uagent.providers import util_providers as providers
 from uagent import uagent_llm as llm_util
 from uagent.runtime.logging_setup import log_event
 from uagent.runtime.execution import lifecycle_execution
-from uagent.runtime.turn_context_runtime import call_with_resolved_turn_context
+from uagent.runtime.turn_context_runtime import (
+    call_with_resolved_turn_context,
+    resolved_turn_context,
+)
 from uagent.runtime.session_store import project_id_from_path
 from uagent.runtime.identity_context import (
     IdentityContext,
     IdentityResolutionError,
     TurnContext,
+    bind_turn_context,
     call_with_turn_context,
     resolve_identity_mode,
 )
@@ -332,6 +337,10 @@ def run_agent_worker(
             request_lang=request_lang,
         )
 
+    # Web turns run in a fresh thread per message; rebind this room's
+    # auto-unload counters so a tool's idle history survives across turns.
+    llm_util._bind_auto_unload_state(room)
+
     def _run_web_turn(fn, *args, **kwargs):
         if turn_context is not None:
             return call_with_turn_context(
@@ -395,6 +404,7 @@ def run_agent_worker(
     _orig_log_message = None
     _orig_active_session_id = None
     _had_active_session_id = False
+    _private_callback_state = None
     _room_session_runtime = None
     # Bind the trusted startup profile for the entire Turn, including hooks,
     # tool loading checks and direct Computer Use dispatch.
@@ -450,6 +460,23 @@ def run_agent_worker(
             # A private Web room owns a separate durable session identity. The
             # process-wide worker lock makes this compatibility binding safe.
             core._session_store_active_id = turn_context.session_id
+            # Tool callbacks are process-wide too: bind them to the
+            # private session (as bind_room_session_runtime does for
+            # public rooms) so callback-based consumers such as
+            # record_tool_error do not record under the startup
+            # session. Restored in the finally block below.
+            try:
+                from uagent.tools.context import get_callbacks
+
+                _callbacks = get_callbacks()
+                _private_callback_state = (
+                    _callbacks.session_id,
+                    _callbacks.session_store,
+                )
+                _callbacks.session_id = turn_context.session_id
+                _callbacks.session_store = session_store
+            except Exception:
+                _private_callback_state = None
         elif getattr(room, "session_id", None):
             _room_session_runtime = bind_room_session_runtime(core, room)
             _room_session_runtime.__enter__()
@@ -467,7 +494,7 @@ def run_agent_worker(
 
         room.set_status(True, "BUSY")
         try:
-            # Keep core.status_busy in sync for interrupt / genre guards.
+            # Keep core.status_busy in sync for interrupt / tool guards.
             # Call original directly to avoid recursive room.set_status.
             if web_manager.original_set_status:
                 web_manager.original_set_status(True, "BUSY")
@@ -591,6 +618,15 @@ def run_agent_worker(
 
         def _patched_log_message(msg: dict[str, Any]) -> None:
             nonlocal client_message_id
+            try:
+                from uagent.llm_helpers import is_abandoned_stream_output
+
+                if is_abandoned_stream_output(msg):
+                    # Late output of a stopped call must not reach this room
+                    # (it may already be streaming the next turn).
+                    return
+            except Exception:
+                pass
             try:
                 if (
                     isinstance(msg, dict)
@@ -803,6 +839,45 @@ def run_agent_worker(
             # History/instructions may already be initialized on websocket connect.
             _ensure_room_history_initialized(room)
 
+            # A Web turn may run in a worker process that never saw
+            # the parent process's :skills activation (active-skill
+            # registrations are process-local and do not travel with
+            # the room state). The history is the one activation
+            # record that does cross, so re-derive this room's active
+            # skills from it before any hook can fire for this turn.
+            # A :skills clear or session switch in the parent only
+            # changed the room's reset token: apply it first so this
+            # process also drops registrations the cleared history no
+            # longer backs (an in-turn skills_load made directly here
+            # leaves no message whose absence reconciliation could
+            # notice). Best-effort: a reconcile failure must not break
+            # the turn.
+            try:
+                from uagent.tools.skill_history import (
+                    apply_skill_reset_generation,
+                    reconcile_active_skills_from_messages,
+                    restore_active_skill_snapshot,
+                )
+
+                apply_skill_reset_generation(
+                    getattr(room, "skill_reset_generation", "")
+                )
+                # Direct registrations (an in-turn ``skills_load``)
+                # leave no history message for reconciliation, so
+                # they travel as the room's activation snapshot
+                # instead: restore them before reconciliation, which
+                # adopts any the history also backs.  The owner is
+                # spelled out because the turn context is not bound
+                # yet at this point of the dispatch.
+                if room.room_id:
+                    restore_active_skill_snapshot(
+                        getattr(room, "skill_activation_snapshot", []),
+                        owner=f"web-room:{room.room_id}",
+                    )
+                reconcile_active_skills_from_messages(room.history)
+            except Exception:
+                pass
+
             # UserPromptSubmit: stdin JSON + optional block (skip LLM turn)
             try:
                 from uagent.hooks_engine import (
@@ -811,20 +886,40 @@ def run_agent_worker(
                     collect_hook_block_decision,
                 )
 
-                _ups_results = fire_user_prompt_submit(user_input)
-                _ups_block = collect_hook_block_decision(_ups_results)
-                if _ups_block is not None:
-                    _reason = (_ups_block.get("reason") or "").strip()
-                    if not _reason:
-                        _reason = "Blocked by UserPromptSubmit hook."
-                    room.add_message({"role": "assistant", "content": _reason})
-                    return
-                inject_hook_context(
-                    room.history,
-                    _ups_results,
-                    event_name="UserPromptSubmit",
-                    replace_event=True,
-                )
+                # Skill hooks are owner-scoped, and the turn identity
+                # is only bound for the LLM rounds below. Bind it (or a
+                # resolved one for legacy local calls) around this
+                # dispatch as well, so the owner resolver sees this
+                # room instead of falling back to the default owner and
+                # silently skipping the room's skill hooks.
+                if turn_context is not None:
+                    _ups_scope = bind_turn_context(
+                        turn_context, identity_context=identity_context
+                    )
+                else:
+                    _ups_scope = resolved_turn_context(
+                        entry_point="web",
+                        room_id=str(getattr(room, "room_id", "") or ""),
+                        project_path=str(getattr(room, "base_dir", "") or os.getcwd()),
+                        session_id=str(
+                            room.session_id or getattr(core, "session_id", "") or ""
+                        ),
+                    )
+                with _ups_scope:
+                    _ups_results = fire_user_prompt_submit(user_input)
+                    _ups_block = collect_hook_block_decision(_ups_results)
+                    if _ups_block is not None:
+                        _reason = (_ups_block.get("reason") or "").strip()
+                        if not _reason:
+                            _reason = "Blocked by UserPromptSubmit hook."
+                        room.add_message({"role": "assistant", "content": _reason})
+                        return
+                    inject_hook_context(
+                        room.history,
+                        _ups_results,
+                        event_name="UserPromptSubmit",
+                        replace_event=True,
+                    )
             except Exception:
                 pass
 
@@ -875,11 +970,21 @@ def run_agent_worker(
                 except Exception:
                     pass
 
-            with lifecycle_execution(
-                cancel_exceptions=(LLMWaitInterrupted,),
-                on_transition=_on_lifecycle,
-                turn_context=turn_context,
-            ) as lifecycle:
+            # WebSocket threads receive identity as an argument, not through
+            # inherited ContextVars. Bind it before opening the canonical span.
+            identity_scope = (
+                bind_turn_context(turn_context, identity_context=identity_context)
+                if turn_context is not None
+                else nullcontext()
+            )
+            with (
+                identity_scope,
+                lifecycle_execution(
+                    cancel_exceptions=(LLMWaitInterrupted,),
+                    on_transition=_on_lifecycle,
+                    turn_context=turn_context,
+                ) as lifecycle,
+            ):
                 try:
                     room.agent_lifecycle = lifecycle
                 except Exception:
@@ -969,6 +1074,21 @@ def run_agent_worker(
             except Exception:
                 pass
         log_event("web.room.task.completed", room_id=getattr(room, "room_id", ""))
+        # Refresh the room's transferable snapshot of this room's
+        # direct skill registrations (an in-turn ``skills_load``
+        # leaves no history message), so a replacement worker can
+        # restore them at its first turn instead of losing the
+        # skill's pins and hooks with this worker.  The owner is
+        # spelled out for the same reason as at turn start.
+        try:
+            if room.room_id:
+                from uagent.tools.skill_history import active_skill_snapshot
+
+                room.skill_activation_snapshot = active_skill_snapshot(
+                    owner=f"web-room:{room.room_id}"
+                )
+        except Exception:
+            pass
         # Best-effort cleanup; never let one failure skip lock release / IDLE.
         try:
             if callable(_orig_log_message):
@@ -1060,6 +1180,18 @@ def run_agent_worker(
                     core._session_store_active_id = _orig_active_session_id
                 elif hasattr(core, "_session_store_active_id"):
                     delattr(core, "_session_store_active_id")
+            except Exception:
+                pass
+
+        if _private_callback_state is not None:
+            try:
+                from uagent.tools.context import get_callbacks
+
+                _callbacks = get_callbacks()
+                (
+                    _callbacks.session_id,
+                    _callbacks.session_store,
+                ) = _private_callback_state
             except Exception:
                 pass
 

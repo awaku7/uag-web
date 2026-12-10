@@ -1764,3 +1764,29 @@ def test_finish_worker_observability_pooled_flushes_without_shutdown(monkeypatch
     _finish_worker_observability(sent.append, initialized=True)
     assert backend2.shutdown_called
     assert not backend2.flushed
+
+
+def test_room_state_carries_the_skill_reset_generation():
+    from uag_web.process_workers import room_state
+
+    room = WebRoom("skills")
+    assert room_state(room)["skill_reset_generation"] == ""
+    room.skill_reset_generation = "after-clear"
+    assert room_state(room)["skill_reset_generation"] == "after-clear"
+
+
+def test_room_state_carries_the_skill_activation_snapshot():
+    from uag_web.process_workers import room_state
+
+    room = WebRoom("skills")
+    assert room_state(room)["skill_activation_snapshot"] == []
+    snapshot = [
+        {
+            "name": "skill-a",
+            "path": "/skills/a",
+            "pinned_tools": [],
+            "hooks_digest": "x",
+        }
+    ]
+    room.skill_activation_snapshot = snapshot
+    assert room_state(room)["skill_activation_snapshot"] == snapshot
