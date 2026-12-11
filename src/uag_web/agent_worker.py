@@ -406,6 +406,9 @@ def run_agent_worker(
     _had_active_session_id = False
     _private_callback_state = None
     _room_session_runtime = None
+    # The history message carrying this turn's natively routed PDFs; they
+    # are dropped from it when the turn ends (see below).
+    _turn_native_msg: dict[str, Any] | None = None
     # Bind the trusted startup profile for the entire Turn, including hooks,
     # tool loading checks and direct Computer Use dispatch.
     _web_execution_context_entered = False
@@ -427,6 +430,27 @@ def run_agent_worker(
             sandbox_scope = current_scope()
             if sandbox_scope is not None:
                 web_manager.bind_sandbox_scope(room, sandbox_scope)
+        # With the sandbox on, the Room's tools only see its isolated
+        # workspace: copy this turn's uploads in, after the scope is bound
+        # (activated) above (in-process runs; a process worker's parent
+        # has already done it and the worker's RPC manager cannot stage).
+        try:
+            from uagent.runtime.execution_broker import (
+                current_sandbox_enabled as _sandbox_on,
+                current_scope as _turn_scope,
+            )
+            from uagent.runtime.mxc_backend import current_session_manager
+            from .upload_staging import stage_room_uploads
+
+            if attachments and _sandbox_on():
+                attachments = stage_room_uploads(
+                    attachments,
+                    room=room,
+                    manager=current_session_manager(),
+                    scope=_turn_scope(),
+                )
+        except Exception:
+            pass
         # A queued turn already owns this room's lock. Expose that reservation
         # so clients do not mistake it for an idle room and submit another turn.
         room.set_status(True, "QUEUED")
@@ -716,6 +740,9 @@ def run_agent_worker(
 
             user_input = str(user_input or "")
             attachment_lines: list[str] = []
+            # Non-image files: their lines also ride the multimodal
+            # message, or a file sent with an image would go unnamed.
+            file_lines: list[str] = []
             clean_attachments: list[dict[str, Any]] = []
             for att in attachments or []:
                 if not isinstance(att, dict):
@@ -741,21 +768,91 @@ def run_agent_worker(
                     .strip()
                 )
                 is_image = mime.startswith("image/") or mime == "image"
+                # Shared routing (attachment_routing) for every attachment:
+                # one routed to the path is marked so no adapter sends it
+                # natively (the Gemini reader looks at every attachment).
+                from uagent.attachment_routing import (
+                    NATIVE,
+                    needs_page_count,
+                    pdf_page_count,
+                    route_attachment,
+                )
+
+                try:
+                    file_size = os.path.getsize(path)
+                except OSError:
+                    file_size = 0
+                if not is_image and mime and "/" in mime:
+                    # A PDF's pages are counted (an adapter may cap them);
+                    # its bytes become the data URL if it goes natively.
+                    pdf_bytes: bytes | None = None
+                    page_count: int | None = None
+                    if needs_page_count(mime) and file_size <= 32 * 1024 * 1024:
+                        try:
+                            with open(path, "rb") as handle:
+                                pdf_bytes = handle.read()
+                            page_count = pdf_page_count(pdf_bytes)
+                        except OSError:
+                            pdf_bytes = None
+                    if (
+                        route_attachment(
+                            media_type=mime,
+                            size=file_size,
+                            provider=str(provider_name or ""),
+                            model=str(depname or "") or None,
+                            page_count=page_count,
+                        )
+                        != NATIVE
+                    ):
+                        item["native"] = False
+                    elif pdf_bytes is not None and not item.get("data_url"):
+                        import base64
+
+                        if page_count is not None:
+                            # Adapters budget pages across the request.
+                            item["pages"] = page_count
+                        item["data_url"] = (
+                            "data:application/pdf;base64,"
+                            + base64.b64encode(pdf_bytes).decode("ascii")
+                        )
+                if is_image:
+                    # Shared routing (attachment_routing): an image goes as an
+                    # image part only when the provider and model take it;
+                    # otherwise it is given by path like any other file.
+                    is_image = (
+                        route_attachment(
+                            media_type=mime if "/" in mime else "image/unknown",
+                            size=file_size,
+                            provider=str(provider_name or ""),
+                            model=str(depname or "") or None,
+                        )
+                        == NATIVE
+                    )
+                    if not is_image:
+                        # By path only: no image bytes for any adapter.
+                        item["native"] = False
+                        item.pop("data_url", None)
                 is_video = (
                     mime.startswith("video/") and os.path.getsize(path) <= 50_000_000
                 )
                 label = os.path.basename(name) or os.path.basename(path) or path
+                # A sandboxed Room's tools read the workspace copy.
+                shown_path = str(item.get("workspace_path") or path)
                 if is_image:
                     attachment_lines.append(
                         _("[Attached Image] %(name)s") % {"name": label}
                     )
-                    attachment_lines.append(_("[Image Path] %(path)s") % {"path": path})
+                    attachment_lines.append(
+                        _("[Image Path] %(path)s") % {"path": shown_path}
+                    )
                     item["type"] = "image"
                 else:
-                    attachment_lines.append(
-                        _("[Attached File] %(name)s") % {"name": label}
-                    )
-                    attachment_lines.append(_("[File Path] %(path)s") % {"path": path})
+                    lines = [
+                        _("[Attached File] %(name)s") % {"name": label},
+                        _("[File Path] %(path)s") % {"path": shown_path},
+                    ]
+                    attachment_lines.extend(lines)
+                    file_lines.extend(lines)
                     item["type"] = "file"
                 item["saved_path"] = path
                 if mime:
@@ -785,8 +882,13 @@ def run_agent_worker(
             )
             if has_image or has_video:
                 # Use multimodal format (Chat Completions standard image_url)
+                text_part = user_input
+                if file_lines:
+                    text_part = (
+                        (text_part.rstrip() + "\n\n") if text_part.strip() else ""
+                    ) + "\n".join(file_lines)
                 parts: list[dict[str, Any]] = (
-                    [{"type": "text", "text": user_input}] if user_input.strip() else []
+                    [{"type": "text", "text": text_part}] if text_part.strip() else []
                 )
                 for att in clean_attachments or []:
                     data_url = att.get("data_url")
@@ -927,6 +1029,22 @@ def run_agent_worker(
             # accumulating large data_urls that cause API context overflow on subsequent turns.
             history_msg = dict(user_msg)
             history_msg.pop("attachments", None)
+            # Except the PDFs routed natively for this turn (e.g. to
+            # Claude): the model request is built from room.history, so
+            # they ride this turn's message and are dropped when the turn
+            # ends, not kept for later turns.
+            turn_pdfs = [
+                att
+                for att in user_msg.get("attachments") or []
+                if isinstance(att, dict)
+                and att.get("native") is not False
+                and att.get("data_url")
+                and att.get("pages")
+                and str(att.get("mime") or "").lower() == "application/pdf"
+            ]
+            if turn_pdfs:
+                history_msg["attachments"] = turn_pdfs
+                _turn_native_msg = history_msg
             room.history.append(history_msg)
             if not room.private_session:
                 _save_input_history(user_input)
@@ -1068,6 +1186,9 @@ def run_agent_worker(
             room.add_message({"role": "assistant", "content": msg})
 
     finally:
+        if _turn_native_msg is not None:
+            # This turn's native PDFs are not kept in the history.
+            _turn_native_msg.pop("attachments", None)
         if _web_execution_context_entered:
             try:
                 _web_execution_context.__exit__(None, None, None)
