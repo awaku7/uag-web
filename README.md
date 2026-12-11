@@ -17,7 +17,7 @@ concurrent operation is not supported. Installing or uninstalling this package
 must not overwrite or remove the existing `uagw` or `uaga` commands.
 
 This is an unpublished development candidate. It uses the unchanged UAG main
-commit `689e6d8` (uag 0.8.14), which contains the accepted host callback API
+commit `7a54753` (uag 0.8.16), which contains the accepted host callback API
 from PR #330.
 No core source, command, version or package configuration is modified.
 The current PyPI release predates those callbacks, so the development dependency
