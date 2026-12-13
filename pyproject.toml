@@ -10,11 +10,11 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 classifiers = ["Programming Language :: Python :: 3", "Operating System :: OS Independent"]
-# Development pin: main at 3bce973 (uag 0.8.17), which includes the
-# accepted host callback API from PR #330; no core source changes.
-# Replace the VCS dependency with a released version before publishing to PyPI.
+# uag 0.8.19 is the first release with the host callback API from PR #330.
+# Some internal UAG functions are used as well, so the next minor release
+# is checked before the upper bound is raised.
 dependencies = [
-  "uag[core,web] @ git+https://github.com/awaku7/agentcli.git@3bce9731ddd084ce2e13a7b8839caaec1a7565d2",
+  "uag[core,web]>=0.8.19,<0.9",
   "fastapi>=0.115",
   "uvicorn>=0.34",
   "httpx>=0.28.1",

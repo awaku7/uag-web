@@ -14,7 +14,9 @@ project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["pro
 core_dependency = next(
     value for value in project["dependencies"] if value.startswith("uag[")
 )
-core_commit = core_dependency.rsplit("@", 1)[1]
+# "uag[core,web]>=0.8.19,<0.9": the released versions uag-web accepts.
+core_specifier = core_dependency.split("]", 1)[1].strip()
+assert core_specifier and "@" not in core_specifier, core_dependency
 
 with tempfile.TemporaryDirectory(prefix="uagav-install-") as temporary:
     root = Path(temporary)
@@ -38,7 +40,7 @@ with tempfile.TemporaryDirectory(prefix="uagav-install-") as temporary:
         UAGENT_IDENTITY_MODE="local",
         UAGENT_STATE_DIR=str(root / "state"),
         UAGENT_AUTO_INSTALL="off",
-        EXPECTED_CORE_COMMIT=core_commit,
+        EXPECTED_CORE_SPECIFIER=core_specifier,
         CORE_LAUNCHERS_SHA=json.dumps(launchers),
     )
     subprocess.run(
@@ -56,9 +58,13 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from uag_web.server import app
 
+from packaging.specifiers import SpecifierSet
+
 core_dist = metadata.distribution('uag')
-origin = json.loads(core_dist.read_text('direct_url.json'))
-assert origin['vcs_info']['commit_id'] == os.environ['EXPECTED_CORE_COMMIT']
+# The older uag 0.7.41 installed first was upgraded to a release in range,
+# from the package index, not from a Git checkout or a local path.
+assert core_dist.version in SpecifierSet(os.environ['EXPECTED_CORE_SPECIFIER'])
+assert core_dist.read_text('direct_url.json') is None
 assert importlib.util.find_spec('uagent.web') is not None
 assert importlib.util.find_spec('uagent.web_impl') is not None
 core = {ep.name: ep.value for ep in core_dist.entry_points}
