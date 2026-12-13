@@ -16,23 +16,19 @@ Both Web applications use port 8000. Stop one before starting the other;
 concurrent operation is not supported. Installing or uninstalling this package
 must not overwrite or remove the existing `uagw` or `uaga` commands.
 
-This is an unpublished development candidate. It uses the unchanged UAG main
-commit `3bce973` (uag 0.8.17), which contains the accepted host callback API
-from PR #330.
+This is an unpublished development candidate. It depends on the released UAG
+`>=0.8.19,<0.9` from PyPI; 0.8.19 is the first release with the accepted host
+callback API from PR #330.
 No core source, command, version or package configuration is modified.
-The current PyPI release predates those callbacks, so the development dependency
-is pinned to that Git commit and is installed automatically (Git is required).
-When an older UAG of the same version is already installed, pip may keep it;
-use `--force-reinstall` for this development candidate as shown below.
-Before PyPI publication, replace this VCS dependency with a released UAG version
-that already contains #330. No core changes are proposed to enable publication.
+Some internal UAG functions are used as well, so a new minor release of UAG is
+checked before the upper bound is raised.
 
-Development (Python 3.11+, Git, Node.js):
+Development (Python 3.11+, Node.js):
 
 ```sh
 python -m venv .venv
 # Activate .venv using the command for your platform.
-python -m pip install --force-reinstall -e '.[test,quality]' build
+python -m pip install -e '.[test,quality]' build
 cd frontend
 npm ci
 npm run build
