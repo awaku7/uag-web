@@ -198,3 +198,39 @@ def test_chat_colon_commands_are_user_messages_not_mode_changes(monkeypatch):
 
 async def _async_noop():
     return None
+
+
+def test_local_picker_completes_skills_subcommands_with_skill_names(monkeypatch):
+    _setup(monkeypatch, profile="local_trusted", authn="local")
+    monkeypatch.setattr(
+        tools,
+        "get_dynamic_command_catalog",
+        lambda: [
+            {
+                "name": "skills",
+                "subcommands": [
+                    {"name": "list", "summary": "List skills", "usage": ":skills list"}
+                ],
+            }
+        ],
+    )
+    from uagent.runtime import skill_invocation
+
+    seen_known: list[set] = []
+
+    def fake_choices(known):
+        seen_known.append(set(known))
+        return [
+            {"name": "my-skill", "summary": "Mine", "usage": ":skills my-skill"},
+        ]
+
+    monkeypatch.setattr(skill_invocation, "skills_picker_choices", fake_choices)
+    _response, body = _catalog()
+    commands = {item["name"]: item for item in body["commands"]}
+    assert "skills" in commands
+    assert [sub["name"] for sub in commands["skills"]["subcommands"]] == [
+        "list",
+        "my-skill",
+    ]
+    # The built-in subcommand names are excluded from the skill choices.
+    assert seen_known == [{"list"}]
