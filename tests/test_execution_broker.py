@@ -193,6 +193,9 @@ def test_a2a_sandbox_tools_use_and_revoke_the_task_scoped_manager(
         messages.append({"role": "assistant", "content": result})
 
     monkeypatch.setattr(uagent_llm, "run_llm_rounds", run_rounds)
+    # MXC is opt-in for A2A in 0.8.33: the server publishes the
+    # resolved mode as core.a2a_sandbox_mode.
+    monkeypatch.setattr(core, "a2a_sandbox_mode", "mxc", raising=False)
     with lifecycle_execution():
         message, error = run_once_uag(user_text="run isolated", task_id="task-mxc")
 
