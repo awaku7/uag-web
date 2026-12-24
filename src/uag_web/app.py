@@ -6,12 +6,14 @@ import asyncio
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 import hmac
+import mimetypes
 import os
 import re
 import threading
 from typing import Any
 
 from uagent.env_utils import env_get
+from uagent.fastapi_compat import telemetry_off_kwargs
 from uagent.runtime.browser_identity import BrowserIdentityCookieMiddleware
 
 try:
@@ -72,8 +74,13 @@ async def _web_lifespan(_app):
                     pass
 
 
-app = FastAPI(title="uag Web", lifespan=_web_lifespan)
+app = FastAPI(title="uag Web", lifespan=_web_lifespan, **telemetry_off_kwargs())
 app.add_middleware(BrowserIdentityCookieMiddleware)
+
+# Python's Windows MIME registry commonly identifies ``.mjs`` as plain text.
+# Browsers reject module scripts served with that type, preventing standalone
+# Web modules such as the command picker from initializing.
+mimetypes.add_type("text/javascript", ".mjs")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE_DIR = os.path.join(BASE_DIR, "templates")
