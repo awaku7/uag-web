@@ -290,7 +290,12 @@ def _normalize_numeric_literal(value: str) -> str:
 def _scan_setting_hints() -> dict[str, dict[str, Any]]:
     """Mine literal defaults and typed-helper kinds from call sites."""
     hints: dict[str, dict[str, Any]] = {}
-    package_dir = Path(__file__).resolve().parent.parent
+    # Core keeps this module inside the uagent package (web_impl/), so
+    # its call sites are the parent package. uag-web is a separate
+    # package: scan the installed uagent package it hosts instead.
+    import uagent
+
+    package_dir = Path(uagent.__file__).resolve().parent
     for path in package_dir.rglob("*.py"):
         if "locales" in path.parts:
             continue
