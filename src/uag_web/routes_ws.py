@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
 from functools import partial
 import json
 import threading
 
 from fastapi import WebSocket, WebSocketDisconnect
-from uagent.i18n import _, _normalize_lang_tag
+from uagent.i18n import _, _normalize_lang_tag, reset_contextvar_locale, set_contextvar_locale
 from uagent import core
 from uagent.providers import util_providers as providers
 from uagent.runtime.identity_context import (
@@ -20,6 +19,7 @@ from uagent.runtime.observability.trusted_ingress import (
     call_with_trusted_ingress,
     trusted_ingress_carrier_for_request,
 )
+from uagent.runtime.usage_report import bind_usage_report
 from uagent.runtime.web_origin_policy import validate_websocket_origin
 from uagent import util_tools as tools_util
 from uagent.util_cmd_session import (
@@ -32,7 +32,7 @@ from uagent.uagent_llm import _bound_auto_unload_state
 from .process_workers import bind_room_auto_pilot
 from .connection_identity import resolve_web_connection
 from .app import app
-from .helpers import _enrich_message_attachments, _load_input_history
+from .helpers import _load_input_history
 from .history import (
     _bootstrap_room_on_connect,
     _restore_private_room_session,
@@ -41,6 +41,7 @@ from .io import _web_server_log
 from .rooms import (
     _broadcast_modes_all,
     _handle_mode_command,
+    _rebuild_history_display_message,
     web_manager,
 )
 
@@ -185,10 +186,24 @@ async def websocket_endpoint(websocket: WebSocket):
 
             if payload.get("type") == "user_input":
                 if getattr(room, "_bootstrap_started", False):
+                    # Localize with the UI language the frontend passed on
+                    # connect (the `lang` query parameter), through the
+                    # server display catalog — same pattern as /api/commands
+                    # in routes_api.py. room.lang is clamped to ja/en/ar for
+                    # the worker, so read the raw parameter here.
+                    locale_token = set_contextvar_locale(
+                        websocket.query_params.get("lang")
+                    )
+                    try:
+                        startup_message = _(
+                            "Startup initialization is still in progress. Please wait before sending a message."
+                        )
+                    finally:
+                        reset_contextvar_locale(locale_token)
                     room.add_message(
                         {
                             "role": "assistant",
-                            "content": "Startup initialization is still in progress. Please wait before sending a message.",
+                            "content": startup_message,
                         }
                     )
                     continue
@@ -288,6 +303,9 @@ async def websocket_endpoint(websocket: WebSocket):
                         try:
                             with guard_room_session_command(room, "load"):
                                 room.set_base_dir(_cd_arg or ".")
+                            room.persist_cwd_marker(
+                                getattr(core, "session_store", None)
+                            )
                         except Exception as _cd_e:
                             room.add_message(
                                 {
@@ -317,7 +335,10 @@ async def websocket_endpoint(websocket: WebSocket):
                             command_name,
                             serialize_all=web_manager.room_worker_pool is not None,
                         ):
-                            with bind_session_selection_context(room):
+                            with (
+                                bind_session_selection_context(room),
+                                bind_usage_report(room.usage_report()),
+                            ):
                                 with bind_room_auto_pilot(
                                     room,
                                     enabled=web_manager.room_worker_pool is not None,
@@ -340,17 +361,8 @@ async def websocket_endpoint(websocket: WebSocket):
                             if not isinstance(_message, dict):
                                 continue
                             loaded_display.append(
-                                _enrich_message_attachments(
-                                    {
-                                        "role": _message.get("role"),
-                                        "content": _message.get("content", ""),
-                                        "name": _message.get("name"),
-                                        "tool_calls": _message.get("tool_calls"),
-                                        "attachments": _message.get("attachments"),
-                                        "saved_path": _message.get("saved_path"),
-                                        "saved_files": _message.get("saved_files"),
-                                        "timestamp": datetime.now().isoformat(),
-                                    }
+                                _rebuild_history_display_message(
+                                    _message, room.base_dir
                                 )
                             )
                         room.messages = loaded_display
