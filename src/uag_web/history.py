@@ -125,6 +125,14 @@ def _ensure_room_history_initialized(room: WebRoom) -> None:
             pass
 
         room.history = tools_util.build_initial_messages(core=core)
+        try:
+            from uagent.runtime.runtime_instructions import (
+                consume_pending_initial_prompt,
+            )
+
+            room.pending_initial_prompt = consume_pending_initial_prompt()
+        except Exception:
+            room.pending_initial_prompt = ""
         room.history.extend(getattr(room, "portable_history", []))
         room.portable_history = []
         # Surface instruction-load result in the Web chat (print alone is console-only).
@@ -133,8 +141,12 @@ def _ensure_room_history_initialized(room: WebRoom) -> None:
             from uagent.runtime.runtime_instructions import (
                 _find_instruction_files,
                 get_loaded_instruction_paths,
+                last_blocked_notice,
             )
 
+            notice = last_blocked_notice()
+            if notice:
+                room.add_message({"role": "assistant", "content": notice})
             loaded_abs = get_loaded_instruction_paths()
             loaded_files: list[str] = []
             base = os.path.abspath(room.base_dir or ".")
@@ -330,6 +342,21 @@ def _bootstrap_room_on_connect(
                 )
             else:
                 _ensure_room_history_initialized(room)
+
+            initial_prompt = str(
+                getattr(room, "pending_initial_prompt", "") or ""
+            ).strip()
+            if initial_prompt and getattr(room, "history_initialized", False):
+                room.pending_initial_prompt = ""
+                from .agent_worker import run_agent_worker
+
+                run_agent_worker(
+                    room,
+                    initial_prompt,
+                    project_path=room.base_dir,
+                    turn_context=turn_context,
+                    identity_context=identity_context,
+                )
         except Exception as e:
             try:
                 _web_server_log(

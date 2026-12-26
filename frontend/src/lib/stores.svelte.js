@@ -1,3 +1,5 @@
+import { t } from './i18n.svelte.js';
+
 let avatarListener = null;
 export function subscribeAvatar(listener) {
   avatarListener = listener;
@@ -20,6 +22,7 @@ const _state = $state({
   messages: [],
   status: { busy: false, label: 'IDLE', workdir: '' },
   currentTool: '',
+  tokenUsage: { text: '', short: '' },
   modes: { reasoning: 'off', verbosity: 'off', displayReasoning: true },
   webVerbose: false,
   inputHistory: [],
@@ -27,8 +30,10 @@ const _state = $state({
   pendingAttachments: [],
   currentArtifactHtml: '',
   currentToolHtml: '',
+  logLines: [],
+  logOpen: false,
   _pendingStreamMsg: false,
-  humanAskState: { visible: false, message: '', isPassword: false, resolve: null },
+  humanAskState: { visible: false, message: '', isPassword: false, choices: [], resolve: null },
 });
 
 // Reactive getters
@@ -41,12 +46,15 @@ export function getAuthnKind() { return _state.authnKind; }
 export function getMessages() { return _state.messages; }
 export function getStatus() { return _state.status; }
 export function getCurrentTool() { return _state.currentTool; }
+export function getTokenUsage() { return _state.tokenUsage; }
 export function getModes() { return _state.modes; }
 export function getWebVerbose() { return _state.webVerbose; }
 export function getInputHistory() { return _state.inputHistory; }
 export function getPendingAttachments() { return _state.pendingAttachments; }
 export function getCurrentArtifactHtml() { return _state.currentArtifactHtml; }
 export function getCurrentToolHtml() { return _state.currentToolHtml; }
+export function getLogLines() { return _state.logLines; }
+export function getLogOpen() { return _state.logOpen; }
 export function getHumanAskState() { return _state.humanAskState; }
 
 // Setters (mutate properties rather than reassign)
@@ -65,6 +73,19 @@ export function setHumanAskState(v) { _state.humanAskState = v; }
 
 // Convenience functions
 export function setArtifactHtml(html) { _state.currentArtifactHtml = html; }
+
+// Live execution log (worker stdout/stderr lines broadcast by the server).
+// Bounded so a long, chatty run cannot grow the page without limit.
+const LOG_LINE_LIMIT = 500;
+export function appendLogLine(line) {
+  if (!line) return;
+  const next = [..._state.logLines, line];
+  if (next.length > LOG_LINE_LIMIT) next.splice(0, next.length - LOG_LINE_LIMIT);
+  _state.logLines = next;
+}
+export function clearLogLines() { _state.logLines = []; }
+export function setLogOpen(v) { _state.logOpen = !!v; }
+export function toggleLogPanel() { _state.logOpen = !_state.logOpen; }
 export function pushAssistantMessage(text, reasoning) {
   _state._pendingStreamMsg = true;
   _state.messages = [..._state.messages, { role: 'assistant', content: text, reasoning_content: reasoning || '' }];
@@ -172,7 +193,7 @@ function openRoomSocket(roomId) {
     _state.connected = false;
     _state.ws = null;
     if (event.code === 1008) {
-      appendConnectionError('This room is not available to the signed-in identity.');
+      appendConnectionError(t('roomUnavailable'));
       return;
     }
     if (reconnectTimer) clearTimeout(reconnectTimer);
@@ -186,22 +207,22 @@ async function chooseProjectContext() {
   const projectsResponse = await fetch('/api/me/projects');
   const projectData = await projectsResponse.json().catch(() => ({}));
   if (!projectsResponse.ok || projectData.ok !== true) {
-    throw new Error(projectData.error || 'Could not load your accessible projects.');
+    throw new Error(projectData.error || t('projectsLoadError'));
   }
   const projects = projectData.projects || [];
   if (!projects.length) {
-    throw new Error('No project access is configured for this account.');
+    throw new Error(t('noProjectAccess'));
   }
   let projectId = projectData.bound_project || '';
   if (!projectId && projects.length === 1) projectId = projects[0];
   if (!projectId) {
     projectId = window.prompt(
-      `Select a project for this private session (${projects.join(', ')}):`,
+      t('selectProjectPrompt').replace('{projects}', projects.join(', ')),
       projects[0],
     ) || '';
   }
   if (!projectId || !projects.includes(projectId)) {
-    throw new Error('A listed project must be selected to start a private session.');
+    throw new Error(t('projectSelectionRequired'));
   }
   // The private-room API validates this selection against server-side
   // membership and binds it to the opaque room; never treat the browser value
@@ -233,7 +254,7 @@ async function createPrivateRoom(projectId = '') {
     data = await response.json().catch(() => ({}));
   }
   if (!response.ok || data.ok !== true || !data.room_id) {
-    throw new Error(data.error || `Could not create a private room (${response.status}).`);
+    throw new Error(data.error || t('privateRoomCreateError').replace('{status}', response.status));
   }
   openRoomSocket(data.room_id);
 }
@@ -249,9 +270,13 @@ export function connect() {
   if (privateRoomRequest) return;
   privateRoomRequest = createPrivateRoom()
     .catch((error) => {
-      appendConnectionError(`Unable to start a private session: ${error.message || error}`);
+      appendConnectionError(t('privateSessionStartError').replace('{error}', error.message || error));
     })
     .finally(() => { privateRoomRequest = null; });
+}
+
+function setTokenUsage(usage) {
+  _state.tokenUsage = { text: usage.text || '', short: usage.short || '' };
 }
 
 function handleWsMessage(data) {
@@ -268,6 +293,7 @@ function handleWsMessage(data) {
       _state.webVerbose = !!data.web_verbose;
       if (data.status) _state.status = { busy: data.status.busy, label: data.status.label || (data.status.busy ? 'BUSY' : 'IDLE'), workdir: data.status.workdir || '' };
       _state.currentTool = data.current_tool || '';
+      if (data.token_usage) setTokenUsage(data.token_usage);
       if (data.modes) _state.modes = {
         reasoning: data.modes.reasoning || 'off',
         verbosity: data.modes.verbosity || 'off',
@@ -308,6 +334,9 @@ function handleWsMessage(data) {
       _state.status = { busy: data.status.busy, label: data.status.label || (data.status.busy ? 'BUSY' : 'IDLE'), workdir: data.status.workdir || '' };
       if (!data.status.busy) _state.currentTool = '';
       break;
+    case 'token_usage':
+      setTokenUsage(data.token_usage || {});
+      break;
     case 'tool_activity':
       _state.currentTool = data.name || '';
       recordToolActivity(data.name);
@@ -325,10 +354,12 @@ function handleWsMessage(data) {
         visible: true,
         message: data.message || data.text || '',
         isPassword: !!(data.isPassword ?? data.is_password),
+        choices: Array.isArray(data.choices) ? data.choices : [],
         resolve: null,
       };
       break;
     case 'log':
+      appendLogLine(data.content || '');
       if (_state.webVerbose) {
         _state.currentToolHtml = data.content_html || data.content || '';
       }
@@ -423,7 +454,7 @@ export function sendCommand(text) {
 }
 
 export function sendDisplayReasoningToggle() {
-  sendCommand(':r');
+  return sendCommand(':r');
 }
 
 export function sendInterrupt() {
@@ -435,8 +466,13 @@ export function sendInterrupt() {
 
 export function sendSetModes(reasoning, verbosity) {
   const ws = _state.ws;
-  if (!ws || ws.readyState !== WebSocket.OPEN) return;
-  ws.send(JSON.stringify({ type: 'set_modes', reasoning, verbosity }));
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  try {
+    ws.send(JSON.stringify({ type: 'set_modes', reasoning, verbosity }));
+  } catch (_) {
+    return false;
+  }
+  return true;
 }
 
 export function sendHumanAskResponse(text, isPassword) {
@@ -444,7 +480,7 @@ export function sendHumanAskResponse(text, isPassword) {
   const ws = _state.ws;
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
   ws.send(JSON.stringify({ type: 'human_ask_response', text, is_password: isPassword }));
-  _state.humanAskState = { visible: false, message: '', isPassword: false, resolve: null };
+  _state.humanAskState = { visible: false, message: '', isPassword: false, choices: [], resolve: null };
 }
 
 export async function uploadFiles(fileList) {
@@ -464,17 +500,50 @@ export async function fetchToolsEnabled() {
     const resp = await fetch('/api/tools-enabled');
     const data = await resp.json();
     return data.enabled;
-  } catch (_) { return true; }
+  } catch (_) { return undefined; }
 }
 
 export async function setToolsEnabled(enabled) {
   try {
-    await fetch('/api/tools-enabled', {
+    const resp = await fetch('/api/tools-enabled', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ enabled }),
     });
-  } catch (_) {}
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      return { ok: false, error: data.error || `Request failed (${resp.status}).` };
+    }
+    return { ok: true, enabled: data.enabled };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
+}
+
+export async function fetchSettingsCatalog() {
+  try {
+    const resp = await fetch('/api/settings/catalog');
+    const data = await resp.json();
+    if (!resp.ok) return undefined;
+    return data.settings;
+  } catch (_) { return undefined; }
+}
+
+export async function setSetting(name, value) {
+  try {
+    const resp = await fetch('/api/settings/catalog', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, value }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      return { ok: false, error: data.error || `Request failed (${resp.status}).` };
+    }
+    return { ok: true, setting: data.setting };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
 }
 
 function privateMemoryContext() {

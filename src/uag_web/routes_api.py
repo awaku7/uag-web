@@ -27,10 +27,12 @@ from uagent.runtime.memory_access import (
     MemoryAccessError,
     ScopedMemoryStore,
 )
+from uagent.runtime.message_text import content_text
 from uagent.runtime.memory_store import MemoryStoreConflictError, open_memory_store
 from uagent.runtime.session_store import SessionStoreError, project_id_from_path
 from uagent.runtime.project_access import ProjectAccessPolicy, ProjectMemoryService
 from uagent.runtime.project_context import PROJECT_CONTEXT_COOKIE, ProjectContextStore
+from uagent.runtime.usage_report import bind_usage_report
 from uagent.runtime.room_access import RoomAccessPolicy, RoomMemoryService
 from uagent.auth.oidc_sessions import get_oidc_session_store
 from uagent.env_utils import env_get
@@ -38,7 +40,11 @@ from uagent.util_cmd_session import RoomSessionBusyError, guard_room_session_com
 from .agent_worker import run_agent_worker
 from .process_workers import bind_room_auto_pilot
 from .app import app
-from .rooms import _handle_mode_command, web_manager
+from .rooms import (
+    _handle_mode_command,
+    _rebuild_history_display_message,
+    web_manager,
+)
 
 
 def _request_identity(request: Request):
@@ -330,6 +336,49 @@ async def set_tools_enabled(req: Request):
     }
 
 
+@app.get("/api/settings/catalog")
+async def get_settings_catalog():
+    """Return the UAGENT_* settings catalog for the settings tab.
+
+    Metadata is derived from the code (see settings_catalog); secret
+    values are never included, only whether a secret is set.
+    """
+    from .settings_catalog import build_catalog
+
+    return {"ok": True, "settings": build_catalog()}
+
+
+@app.post("/api/settings/catalog")
+async def set_setting(req: Request):
+    """Validate and store one UAGENT_* setting in .env.sec.
+
+    The value is applied to the process environment and persisted via
+    the same save path as the CLI ``:env set`` / ``:env save``
+    commands; settings are consumed at startup, so the change takes
+    effect on the next start. A ``null`` value unsets the setting.
+    """
+    from .settings_catalog import SettingValidationError, apply_setting
+
+    try:
+        body = await req.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"error": "Invalid JSON body."})
+    if not isinstance(body, dict) or not isinstance(body.get("name"), str):
+        return JSONResponse(
+            status_code=400, content={"error": "A setting name is required."}
+        )
+    try:
+        entry = apply_setting(body["name"], body.get("value"))
+    except SettingValidationError as exc:
+        return JSONResponse(status_code=400, content={"error": str(exc)})
+    except Exception as exc:
+        return JSONResponse(
+            status_code=500,
+            content={"error": f"Failed to save setting: {exc}"},
+        )
+    return {"ok": True, "setting": entry}
+
+
 def _private_room_project(store, identity, room_id: str) -> str:
     room_id = str(room_id or "").strip()
     room_policy = RoomAccessPolicy(store)
@@ -545,7 +594,16 @@ async def create_my_private_room(request: Request):
         room.project_id = project_id
         if portable_payload is not None:
             room.portable_history = list(portable_payload["conversation"])
-            room.messages.extend(room.portable_history)
+            # The display list holds display copies, not the raw
+            # conversation: its tool_calls carry unmasked arguments
+            # that must not be broadcast (see _prepare_display_message).
+            # The LLM-facing portable_history keeps the raw messages.
+            for message in room.portable_history:
+                if not isinstance(message, dict):
+                    continue
+                rebuilt = _rebuild_history_display_message(message, room.base_dir)
+                if rebuilt is not None:
+                    room.messages.append(rebuilt)
         payload = {
             "ok": True,
             "room_id": room_id,
@@ -1637,7 +1695,7 @@ async def get_log_preview(index: int, request: Request):
         row = rows[index]
         messages = store.list_messages(row["session_id"])
         users = [
-            str(m.get("content") or "").strip()
+            content_text(m.get("content")).strip()
             for m in messages
             if m.get("role") == "user"
         ]
@@ -1920,6 +1978,7 @@ async def api_command(req: Request):
         try:
             with guard_room_session_command(room, "load"):
                 room.set_base_dir(_cd_arg or ".")
+            room.persist_cwd_marker(getattr(core, "session_store", None))
             return {"ok": True, "command": "cd", "workdir": room.base_dir}
         except RoomSessionBusyError as _cd_e:
             return JSONResponse(status_code=409, content={"error": str(_cd_e)})
@@ -1947,7 +2006,10 @@ async def api_command(req: Request):
                 command_name,
                 serialize_all=web_manager.room_worker_pool is not None,
             ):
-                with bind_session_selection_context(room):
+                with (
+                    bind_session_selection_context(room),
+                    bind_usage_report(room.usage_report()),
+                ):
                     with bind_room_auto_pilot(
                         room, enabled=web_manager.room_worker_pool is not None
                     ):
