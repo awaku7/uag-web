@@ -23,6 +23,7 @@ from uagent.util_cmd_session import bind_room_session_runtime
 from uagent.providers import util_providers as providers
 from uagent import uagent_llm as llm_util
 from uagent.runtime.logging_setup import log_event
+from uagent.runtime.usage_report import bind_usage_report
 from uagent.runtime.execution import lifecycle_execution
 from uagent.runtime.turn_context_runtime import (
     call_with_resolved_turn_context,
@@ -295,6 +296,8 @@ def run_agent_worker(
     sandbox_scope_override: Any | None = None,
     client_message_id: str = "",
     request_lang: str | None = None,
+    host_note: str = "",
+    notice_turn: bool = False,
 ):
     """Run one user turn for a room.
 
@@ -303,6 +306,10 @@ def run_agent_worker(
     - global_worker_lock: process-wide cwd/tool safety
     - room status QUEUED is set while waiting; BUSY after both locks are held
     - finally always clears room/core status and releases locks
+
+    ``host_note`` goes to the model ahead of the input, but is not shown as
+    the person's message. ``notice_turn`` marks a turn the server starts only
+    to pass on waiting background command notices.
     """
 
     if turn_context is None and resolve_identity_mode() != "local":
@@ -335,13 +342,18 @@ def run_agent_worker(
             project_path=project_path,
             client_message_id=client_message_id,
             request_lang=request_lang,
+            notice_turn=notice_turn,
         )
+    if notice_turn:
+        # Only pooled room workers report background commands.
+        return
 
     # Web turns run in a fresh thread per message; rebind this room's
     # auto-unload counters so a tool's idle history survives across turns.
     llm_util._bind_auto_unload_state(room)
 
     def _run_web_turn(fn, *args, **kwargs):
+        fn = bind_usage_report(room.usage_report())(fn)
         if turn_context is not None:
             return call_with_turn_context(
                 turn_context, fn, *args, identity_context=identity_context, **kwargs
@@ -397,7 +409,7 @@ def run_agent_worker(
         return
 
     room_context_token = set_context_web_room(room)
-    locale_context_token = set_contextvar_locale(turn_lang)
+    locale_context_token = set_contextvar_locale(request_lang or getattr(room, "lang", "en"))
 
     acquired_global = False
     _orig_cwd = None
@@ -709,6 +721,13 @@ def run_agent_worker(
                         displayed_assistant_message_ids.add(id(msg))
                     elif role in ("user", "tool") and not msg.get("_uagent_internal"):
                         display_msg = dict(msg)
+                        if role == "user" and host_note:
+                            shown = msg.get("content")
+                            if isinstance(shown, str):
+                                shown = shown.removeprefix(host_note).lstrip("\n")
+                                if not shown:
+                                    return
+                                display_msg["content"] = shown
                         if role == "user" and client_message_id:
                             # Keep the correlation marker out of persisted core
                             # logs; it is only for replacing the browser's echo.
@@ -738,7 +757,8 @@ def run_agent_worker(
 
             provider_name, client, depname = providers.make_client(core)
 
-            user_input = str(user_input or "")
+            typed_input = str(user_input or "")
+            user_input = "\n\n".join(p for p in (host_note, typed_input) if p)
             attachment_lines: list[str] = []
             # Non-image files: their lines also ride the multimodal
             # message, or a file sent with an image would go unnamed.
@@ -1049,24 +1069,26 @@ def run_agent_worker(
             # accumulating large data_urls that cause API context overflow on subsequent turns.
             history_msg = dict(user_msg)
             history_msg.pop("attachments", None)
-            # Except the documents routed natively for this turn (PDFs to
-            # Claude, Office files to OpenAI's Responses API, ...): the
-            # model request is built from room.history, so they ride this
-            # turn's message and are dropped when the turn ends, not kept
-            # for later turns.
-            from uagent.attachment_routing import document_attachment_data
+            # Except the documents and videos routed natively for this turn
+            # (PDFs to Claude, Office files to OpenAI's Responses API, MP4s
+            # to Gemini, ...): the model request is built from room.history,
+            # so they ride this turn's message and are dropped when the turn
+            # ends, not kept for later turns.
+            from uagent.attachment_routing import turn_native_attachment
 
-            turn_pdfs = [
-                att
-                for att in user_msg.get("attachments") or []
-                if document_attachment_data(att) is not None
+            turn_native = [
+                kept
+                for kept in map(
+                    turn_native_attachment, user_msg.get("attachments") or []
+                )
+                if kept is not None
             ]
-            if turn_pdfs:
-                history_msg["attachments"] = turn_pdfs
+            if turn_native:
+                history_msg["attachments"] = turn_native
                 _turn_native_msg = history_msg
             room.history.append(history_msg)
             if not room.private_session:
-                _save_input_history(user_input)
+                _save_input_history(typed_input)
             room.image_session = build_image_session_message(room.history, depname)
 
             # Inject Generative UI instructions into the system prompt for Web mode
@@ -1075,7 +1097,7 @@ def run_agent_worker(
     ## Generative UI (Artifacts) Instructions
     When the user asks for a UI, dashboard, interactive tool, or visualization:
     1. Write a complete, self-contained HTML page inside a single ```html code block.
-    2. Use Tailwind CSS (via CDN: <script src="https://cdn.tailwindcss.com"></script>) for styling and Lucide Icons or FontAwesome for icons.
+    2. Use Tailwind CSS utility classes for styling and Lucide Icons or FontAwesome for icons. Do not include a Tailwind <script> tag or any CDN link; the preview environment supplies the Tailwind runtime automatically.
     3. Include interactive JavaScript (e.g., Chart.js for charts, or simple state management).
     4. Do not split the code into multiple blocks; keep it in one unified ```html block.
     """)
@@ -1206,7 +1228,7 @@ def run_agent_worker(
 
     finally:
         if _turn_native_msg is not None:
-            # This turn's native PDFs are not kept in the history.
+            # This turn's native files are not kept in the history.
             _turn_native_msg.pop("attachments", None)
         if _web_execution_context_entered:
             try:
@@ -1270,7 +1292,6 @@ def run_agent_worker(
             room.human_ask_sync_event.set()
         except Exception:
             pass
-
         # The final authorization check must run inside the SAME turn identity
         # scope as the LLM call. Outside that scope, scoped memory snapshots
         # appear revoked even when the answer is valid, silencing avatar audio.
@@ -1322,18 +1343,17 @@ def run_agent_worker(
                     delattr(core, "_session_store_active_id")
             except Exception:
                 pass
+            if _private_callback_state is not None:
+                try:
+                    from uagent.tools.context import get_callbacks
 
-        if _private_callback_state is not None:
-            try:
-                from uagent.tools.context import get_callbacks
-
-                _callbacks = get_callbacks()
-                (
-                    _callbacks.session_id,
-                    _callbacks.session_store,
-                ) = _private_callback_state
-            except Exception:
-                pass
+                    _callbacks = get_callbacks()
+                    (
+                        _callbacks.session_id,
+                        _callbacks.session_store,
+                    ) = _private_callback_state
+                except Exception:
+                    pass
 
         if _room_session_runtime is not None:
             _room_session_runtime.__exit__(None, None, None)
