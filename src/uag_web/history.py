@@ -126,7 +126,9 @@ def _ensure_room_history_initialized(room: WebRoom) -> None:
 
         room.history = tools_util.build_initial_messages(core=core)
         try:
-            from uagent.runtime.runtime_instructions import consume_pending_initial_prompt
+            from uagent.runtime.runtime_instructions import (
+                consume_pending_initial_prompt,
+            )
 
             room.pending_initial_prompt = consume_pending_initial_prompt()
         except Exception:

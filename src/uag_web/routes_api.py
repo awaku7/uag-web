@@ -1897,7 +1897,9 @@ async def api_commands(req: Request, room_id: str = ""):
                     # Built-in :skills subcommands and the skills the user
                     # can run by name (:skills <name> [request]).
                     try:
-                        from uagent.runtime.skill_invocation import skills_picker_choices
+                        from uagent.runtime.skill_invocation import (
+                            skills_picker_choices,
+                        )
 
                         skills_item["subcommands"] = skills_item[
                             "subcommands"

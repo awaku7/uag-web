@@ -407,7 +407,9 @@ def _finish_worker_observability(
         return
     try:
         from uagent.runtime.observability.bootstrap import get_observability_backend
-        from uagent.runtime.observability.delivery_status import delivery_status_snapshot
+        from uagent.runtime.observability.delivery_status import (
+            delivery_status_snapshot,
+        )
 
         backend = get_observability_backend()
         if pooled:
@@ -541,7 +543,10 @@ def _child_turn(
     sandbox_scope = payload.get("sandbox_scope")
     sandbox_rpc_client = None
     if web_manager.sandbox_enabled:
-        from uagent.runtime.execution_broker import SandboxCapabilities, TrustedSandboxScope
+        from uagent.runtime.execution_broker import (
+            SandboxCapabilities,
+            TrustedSandboxScope,
+        )
         from uagent.runtime.mxc_backend import install_session_manager
 
         sandbox_capabilities = payload.get("sandbox_capabilities")
@@ -718,7 +723,9 @@ def _child_turn(
     try:
         if payload.get("bootstrap_only"):
             from uagent.runtime.identity_context import call_with_turn_context
-            from uagent.runtime.turn_context_runtime import call_with_resolved_turn_context
+            from uagent.runtime.turn_context_runtime import (
+                call_with_resolved_turn_context,
+            )
             from .history import _ensure_room_history_initialized
 
             turn_context = payload.get("turn_context")

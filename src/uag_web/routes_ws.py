@@ -8,7 +8,12 @@ import json
 import threading
 
 from fastapi import WebSocket, WebSocketDisconnect
-from uagent.i18n import _, _normalize_lang_tag, reset_contextvar_locale, set_contextvar_locale
+from uagent.i18n import (
+    _,
+    _normalize_lang_tag,
+    reset_contextvar_locale,
+    set_contextvar_locale,
+)
 from uagent import core
 from uagent.providers import util_providers as providers
 from uagent.runtime.identity_context import (
@@ -172,7 +177,12 @@ async def websocket_endpoint(websocket: WebSocket):
         turn_context=bootstrap_turn_context,
         identity_context=connection.identity,
     )
-    if room_created and connection.private_session:
+    if connection.private_session:
+        # Not gated on room_created: the private-room API endpoint creates
+        # the room via get_room() before the first WebSocket connect, so a
+        # room_created gate would never start local messaging for those
+        # rooms. start_web_local_messaging is idempotent (an existing
+        # adapter just gets its connection handle refreshed).
         from uagent.runtime.local_messaging import local_messaging_enabled
 
         if local_messaging_enabled():
