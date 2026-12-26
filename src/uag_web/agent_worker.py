@@ -724,6 +724,11 @@ def run_agent_worker(
                     elif role in ("user", "tool") and not msg.get("_uagent_internal"):
                         display_msg = dict(msg)
                         if role == "user" and host_note:
+                            # Keep the prefix on the stored message so a
+                            # history rebuild (reconnect / :load) can hide
+                            # it too; the display copy never carries it.
+                            msg["_host_note_prefix"] = host_note
+                            display_msg.pop("_host_note_prefix", None)
                             shown = msg.get("content")
                             if isinstance(shown, str):
                                 shown = shown.removeprefix(host_note).lstrip("\n")

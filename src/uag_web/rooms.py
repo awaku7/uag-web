@@ -54,6 +54,7 @@ def _prepare_display_message(
     # leave the server in a display payload. _enrich_message_attachments
     # shallow-copies the source message, so drop the key explicitly.
     display_msg.pop("tool_calls", None)
+    display_msg.pop("_host_note_prefix", None)
     display_msg["saved_path"] = msg.get("saved_path")
     display_msg["saved_files"] = msg.get("saved_files")
     if msg.get("reasoning_content"):
@@ -183,18 +184,31 @@ def _apply_tool_result_outcome(
 
 def _rebuild_history_display_message(
     message: dict[str, Any], base_dir: str | None = None
-) -> dict[str, Any]:
+) -> dict[str, Any] | None:
     """Build the display copy for a stored history message.
 
     Used when the browser is (re)shown a conversation from history
     (the reconnect snapshot and :load): only display fields are
     carried over, and a tool result's outcome is re-derived from its
-    content so its color survives the rebuild.
+    content so its color survives the rebuild.  Returns None for a
+    message that must not be shown at all: a user message that was
+    only a host note (see ``_host_note_prefix`` in agent_worker) is
+    hidden on rebuild just as it was live.
     """
     content = message.get("content", "")
     if isinstance(content, list) or message.get("role") == "user":
         # The browser shows a string; a message with images is a list of parts.
         content = content_text(content)
+    host_note_prefix = message.get("_host_note_prefix")
+    if (
+        message.get("role") == "user"
+        and isinstance(host_note_prefix, str)
+        and host_note_prefix
+        and isinstance(content, str)
+    ):
+        content = content.removeprefix(host_note_prefix).lstrip("\n")
+        if not content:
+            return None
     display_msg = _enrich_message_attachments(
         {
             "role": message.get("role"),
@@ -521,10 +535,13 @@ class WebRoom:
                 ]
             if use_history:
                 try:
-                    msgs = [
-                        _rebuild_history_display_message(message, self.base_dir)
-                        for message in message_snapshot
-                    ]
+                    msgs = []
+                    for message in message_snapshot:
+                        rebuilt = _rebuild_history_display_message(
+                            message, self.base_dir
+                        )
+                        if rebuilt is not None:
+                            msgs.append(rebuilt)
                 except Exception:
                     # Never fall back to the raw history copies: their
                     # tool_calls carry unmasked arguments. The snapshot

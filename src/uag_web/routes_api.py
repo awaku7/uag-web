@@ -598,11 +598,12 @@ async def create_my_private_room(request: Request):
             # conversation: its tool_calls carry unmasked arguments
             # that must not be broadcast (see _prepare_display_message).
             # The LLM-facing portable_history keeps the raw messages.
-            room.messages.extend(
-                _rebuild_history_display_message(message, room.base_dir)
-                for message in room.portable_history
-                if isinstance(message, dict)
-            )
+            for message in room.portable_history:
+                if not isinstance(message, dict):
+                    continue
+                rebuilt = _rebuild_history_display_message(message, room.base_dir)
+                if rebuilt is not None:
+                    room.messages.append(rebuilt)
         payload = {
             "ok": True,
             "room_id": room_id,

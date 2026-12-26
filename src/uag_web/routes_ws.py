@@ -383,11 +383,11 @@ async def websocket_endpoint(websocket: WebSocket):
                         for _message in room.history:
                             if not isinstance(_message, dict):
                                 continue
-                            loaded_display.append(
-                                _rebuild_history_display_message(
-                                    _message, room.base_dir
-                                )
+                            _rebuilt = _rebuild_history_display_message(
+                                _message, room.base_dir
                             )
+                            if _rebuilt is not None:
+                                loaded_display.append(_rebuilt)
                         room.messages = loaded_display
                         await room.broadcast(
                             {
