@@ -140,9 +140,9 @@ def _enrich_message_attachments(
     # parsing it out of a user (or assistant) message would let a
     # crafted chat text name arbitrary files for inlining.
     attachments = display_msg.get("attachments")
-    if (
-        not isinstance(attachments, list) or not attachments
-    ) and display_msg.get("role") == "tool":
+    if (not isinstance(attachments, list) or not attachments) and display_msg.get(
+        "role"
+    ) == "tool":
         content = display_msg.get("content", "")
         if isinstance(content, str) and content.strip().startswith("{"):
             try:
