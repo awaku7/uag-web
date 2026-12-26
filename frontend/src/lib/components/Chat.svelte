@@ -2,6 +2,7 @@
   import Message from './Message.svelte';
   import { onMessage, getMessages, getRoomId } from '../../lib/stores.svelte.js';
   import { extractHtmlFromText } from '../../lib/utils.js';
+  import { t } from '../../lib/i18n.svelte.js';
   import { setArtifactHtml } from '../../lib/stores.svelte.js';
 
   let messages = $state([]);
@@ -10,6 +11,11 @@
   $effect(() => { roomId = getRoomId(); });
   let chatBox = $state(null);
   let streamState = $state({ id: null, active: false, done: false, text: '', reasoning: '' });
+  // While streaming, only the last 8 reasoning lines are shown (as on
+  // the CLI); the full text stays in streamState untouched.
+  let streamReasoningTail = $derived(
+    streamState.reasoning ? streamState.reasoning.split('\n').slice(-8).join('\n') : ''
+  );
   let imageStreamState = $state({ src: '', mime: '', partial: false, visible: false });
   function clearImagePreview() {
     imageStreamState = { src: '', mime: '', partial: false, visible: false };
@@ -134,9 +140,9 @@
   {/each}
   {#if (streamState.active || streamState.done) && (streamState.text || streamState.reasoning)}
     <div class="p-3 rounded-lg max-w-[85%] role-assistant shadow-sm msg-anim" class:opacity-60={streamState.done}>
-      <strong>ASSISTANT:</strong>
+      <strong>{t('assistant')}:</strong>
       {#if streamState.reasoning}
-        <pre class="mt-1 whitespace-pre-wrap font-mono text-xs" style="opacity:0.55;">{streamState.reasoning}</pre>
+        <pre class="mt-1 whitespace-pre-wrap font-mono text-xs" style="opacity:0.55;">{streamReasoningTail}</pre>
       {/if}
       {#if streamState.text}
         <pre class="mt-1 whitespace-pre-wrap font-mono text-sm">{streamState.text}</pre>
@@ -145,7 +151,7 @@
   {/if}
   {#if imageStreamState.visible}
     <div class="p-3 rounded-lg max-w-[85%] role-assistant shadow-sm image-stream-bubble" class:opacity-60={imageStreamState.partial}>
-      <strong>{imageStreamState.partial ? 'IMAGE PREVIEW:' : 'IMAGE:'}</strong>
+      <strong>{imageStreamState.partial ? `${t('image')} ${t('preview')}:` : `${t('image')}:`}</strong>
       <img src={imageStreamState.src} alt="Generated preview" class="image-stream-preview" />
     </div>
   {/if}
