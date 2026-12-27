@@ -4,7 +4,9 @@
   import Header from './lib/components/Header.svelte';
   import Sidebar from './lib/components/Sidebar.svelte';
   import Chat from './lib/components/Chat.svelte';
+  import LogPanel from './lib/components/LogPanel.svelte';
   import InputArea from './lib/components/InputArea.svelte';
+  import TokenUsage from './lib/components/TokenUsage.svelte';
   import Attachments from './lib/components/Attachments.svelte';
   import HumanAsk from './lib/components/HumanAsk.svelte';
   import PreviewPanel from './lib/components/PreviewPanel.svelte';
@@ -14,6 +16,7 @@
     sendUserInput, sendCommand, sendInterrupt, sendHumanAskResponse,
     uploadFiles,
     addAttachments, clearAttachments, removeAttachment,
+    setLogOpen,
   } from './lib/stores.svelte.js';
   import { setLang, detectLang } from './lib/i18n.svelte.js';
 
@@ -28,7 +31,7 @@
     setLang(detectLang());
     connect();
     function handleKey(e) {
-      if (e.key === 'Escape') { panelOpen = false; sidebarOpen = false; }
+      if (e.key === 'Escape') { panelOpen = false; sidebarOpen = false; setLogOpen(false); }
     }
     function handleLoadSession(e) {
       sendCommand(`:load "${e.detail.path}"`);
@@ -74,6 +77,8 @@
 
     <Chat />
 
+    <LogPanel />
+
     <Attachments
       {pendingAttachments}
       onClear={clearAttachments}
@@ -86,6 +91,7 @@
       onInterrupt={handleInterrupt}
       {pendingAttachments}
     />
+    <TokenUsage />
   </div>
 
   <PreviewPanel />
@@ -98,6 +104,7 @@
     <HumanAsk
       message={humanAskState.message}
       isPassword={humanAskState.isPassword}
+      choices={humanAskState.choices}
       onSubmit={handleHumanAsk}
     />
   {/if}

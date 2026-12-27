@@ -75,10 +75,11 @@ def test_web_human_ask_keeps_different_rooms_parallel(monkeypatch):
         assert second.result(timeout=5) == "room-b:second"
 
 
-def test_web_human_ask_event_message_includes_choices():
-    # The browser confirmation dialog renders only the event message, so
-    # the formatted choices must travel inside it (and in the room state
-    # used to restore the modal after reconnect), not only in `choices`.
+def test_web_human_ask_event_message_is_plain_question():
+    # The browser confirmation dialog renders choices as buttons from
+    # the structured list, so the event message (and the room state used
+    # to restore the modal after reconnect) is the plain question; the
+    # formatted list must not be duplicated inside it.
     import asyncio
     import json
 
@@ -106,8 +107,7 @@ def test_web_human_ask_event_message_includes_choices():
                     break
                 deadline.wait(0.1)
             assert captured.get("type") == "human_ask"
-            assert "Red" in captured["message"]
-            assert "Blue" in captured["message"]
+            assert captured["message"] == "Pick one"
             assert captured["choices"] == ["Red", "Blue"]
             assert room.human_ask_message == captured["message"]
             room.human_ask_result = "Red"

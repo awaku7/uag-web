@@ -161,6 +161,7 @@ def _initialize_web_sandbox_on_console(parser, *, sandbox_mode: str):
         install_session_manager,
         mxc_sdk_is_installed,
     )
+    from uagent.runtime.sandbox_config import sandbox_data_notice
 
     allow_install = False
     if sandbox_mode == "mxc" and not mxc_sdk_is_installed():
@@ -181,9 +182,12 @@ def _initialize_web_sandbox_on_console(parser, *, sandbox_mode: str):
                 "after reviewing the dependency prompt."
             )
             parser.error(message.replace("uagw --sandbox mxc", "uagav --sandbox mxc"))
+        data_notice = sandbox_data_notice()
+        if data_notice:
+            print(data_notice, file=sys.stderr)
         try:
             answer = input(
-                "Install the pinned MXC SDK (about 105 MB) in your user profile? [y/N] "
+                "Install the pinned MXC SDK (about 190 MB) in your user profile? [y/N] "
             )
         except (EOFError, KeyboardInterrupt):
             answer = ""
@@ -274,6 +278,11 @@ def _fire_web_lifecycle_hook(event_name: str) -> None:
 def init_web():
     print(get_welcome_message())
 
+    # Install the common side-effect confirmation callback in every Web
+    # process, including spawned room workers. Without it the dispatcher
+    # fails closed before it can route a confirmation through Web human_ask.
+    tools.configure_default_confirmation()
+
     from .sub_agent_jobs import initialize_web_job_runtime
 
     # Web process: suppress CLI [STATE] console output for the whole lifetime.
@@ -311,10 +320,11 @@ def init_web():
 
     # Web mode: UI message forwarding is handled per-room; keep core.log_message intact.
     # Tools callback init
-    tools_util.init_tools_callbacks(core)
+    tools_util.init_tools_callbacks(core, frontend="web")
 
     cb = tools.context.get_callbacks()
     cb.is_gui = True
+    cb.frontend = "web"
     from .io import web_tool_trace
 
     cb.tool_trace = web_tool_trace
@@ -367,6 +377,36 @@ def init_web():
                 return web_manager.active_room
         except Exception:
             return None
+
+    # The tool callback is resolved in the currently bound room rather than
+    # against one process-wide Web endpoint. This preserves the principal/room
+    # routing boundary when the Web server serves multiple users concurrently.
+    def _web_local_messaging_runtime_ref():
+        room = _resolve_web_room()
+        if room is None:
+            return None
+        adapter = getattr(room, "_local_messaging_adapter", None)
+        runtime = getattr(adapter, "runtime", None)
+        if runtime is None:
+            return None
+        try:
+            from uagent.runtime.identity_context import get_current_turn_context
+
+            turn = get_current_turn_context()
+        except Exception:
+            return None
+        if (
+            turn is None
+            or turn.entry_point != "web"
+            or turn.principal_id != adapter.principal_id
+            or turn.room_id != room.room_id
+            or turn.project_id != adapter.project_id
+            or not turn.private_session
+        ):
+            return None
+        return runtime
+
+    cb.local_messaging_runtime_ref = _web_local_messaging_runtime_ref
 
     def web_run_tool_wrapper(name, args):
         room = _resolve_web_room()
@@ -638,6 +678,11 @@ def main():
         from uagent.runtime.process_registry import activate_tracking
 
         activate_tracking("web")
+        # Web never runs the CLI/GUI startup reclaim pass, which also
+        # prunes the owner records exited processes leave behind.
+        from uagent.scheduler import prune_scheduler_owner_records
+
+        prune_scheduler_owner_records()
         try:
             from uagent.runtime.session_store import attach_opt_in_session_store
 
@@ -655,6 +700,18 @@ def main():
         )
         # Fail-fast env validation (aggregate missing vars)
         _runtime_init.validate_or_exit_startup_env(context="web")
+        # Repair a stale llmcapa before the banner's catalog-backed
+        # checks read it (see llmcapa_util.ensure_llmcapa_version). The
+        # Web sandbox isolates tool execution per turn; capability
+        # lookups stay in this host process, so there is no sandbox
+        # skip here. Run it on the real console streams: with
+        # UAGENT_AUTO_INSTALL=prompt the installer asks via input(),
+        # whose prompt never reaches the terminal through the Web
+        # capture streams (see _real_console_streams).
+        from uagent.llmcapa_util import ensure_llmcapa_version
+
+        with _real_console_streams():
+            ensure_llmcapa_version()
         banner = _runtime_init.build_startup_banner(
             core=core,
             workdir=decision.chosen_expanded,

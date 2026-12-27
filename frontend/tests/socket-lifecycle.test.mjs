@@ -5,13 +5,22 @@ import { createContext, runInContext } from 'node:vm';
 
 const source = readFileSync(new URL('../src/lib/stores.svelte.js', import.meta.url), 'utf8')
   .split('\n')
-  .filter((line) => !line.trimStart().startsWith('export {'))
+  .filter((line) => {
+    const trimmed = line.trimStart();
+    return !trimmed.startsWith('export {') && !trimmed.startsWith('import ');
+  })
   .join('\n')
   .replaceAll('export ', '');
 const bundle = readFileSync(
   new URL('../../src/uag_web/static/assets/index.js', import.meta.url),
   'utf8',
 );
+
+test('token counts are shown by the bundled UI', () => {
+  assert.match(source, /case 'token_usage'/);
+  assert.match(bundle, /token_usage/);
+  assert.match(bundle, /token-usage/);
+});
 
 function makeSocketHarness() {
   const sockets = [];
@@ -37,6 +46,9 @@ function makeSocketHarness() {
   }
   const context = createContext({
     $state: (value) => value,
+    // stores.svelte.js imports t() from i18n.svelte.js; the import line is
+    // stripped above, so provide the same fallback contract (key itself).
+    t: (key, fallback) => (fallback !== undefined ? fallback : key),
     URL,
     WebSocket: FakeSocket,
     document: { documentElement: { lang: 'en' } },

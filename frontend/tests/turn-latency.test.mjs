@@ -5,7 +5,10 @@ import { createContext, runInContext } from 'node:vm';
 
 const source = readFileSync(new URL('../src/lib/stores.svelte.js', import.meta.url), 'utf8')
   .split('\n')
-  .filter((line) => !line.trimStart().startsWith('export {'))
+  .filter((line) => {
+    const trimmed = line.trimStart();
+    return !trimmed.startsWith('export {') && !trimmed.startsWith('import ');
+  })
   .join('\n')
   .replaceAll('export ', '');
 
@@ -27,6 +30,9 @@ function makeHarness(debug = true) {
   }
   const context = createContext({
     $state: (value) => value,
+    // stores.svelte.js imports t() from i18n.svelte.js; the import line is
+    // stripped above, so provide the translation function here.
+    t: (key, fallback) => (fallback !== undefined ? fallback : key),
     URL,
     WebSocket: FakeSocket,
     document: { documentElement: { lang: 'en' } },
