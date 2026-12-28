@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 from importlib.util import find_spec
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 import pytest
@@ -79,6 +80,9 @@ def test_policy_api_is_off_by_default(client, monkeypatch):
     monkeypatch.delenv("UAGENT_MANAGEMENT_POLICY_READ_TOKEN")
     assert _get(client).status_code == 404
     assert not _advertised(client)
+    # Broken settings of the other APIs do not matter while this one is off.
+    monkeypatch.setenv("UAGENT_MANAGEMENT_READ_SCOPES_FILE", "/nonexistent/scopes")
+    assert _get(client).status_code == 404
 
 
 @needs_policy_api
@@ -123,3 +127,30 @@ def test_older_uag_does_not_offer_the_api(client, monkeypatch):
     monkeypatch.setitem(sys.modules, "uagent.runtime.policy_read_api", None)
     assert _get(client).status_code == 404
     assert not _advertised(client)
+
+
+def test_uag_decides_whether_a_token_exists(client, monkeypatch):
+    # uag can also take the token from its pairing file.
+    paired = "paired-policy-token-with-at-least-32-characters"
+    seen = []
+
+    def policy_read_token(others):
+        seen.extend(others)
+        return paired
+
+    def policy_read_response(authorization, token):
+        return (200, {}) if authorization == f"Bearer {token}" else (401, {})
+
+    monkeypatch.delenv("UAGENT_MANAGEMENT_POLICY_READ_TOKEN")
+    monkeypatch.setitem(
+        sys.modules,
+        "uagent.runtime.policy_read_api",
+        SimpleNamespace(
+            policy_read_token=policy_read_token,
+            policy_read_response=policy_read_response,
+        ),
+    )
+    assert _get(client, token=paired).status_code == 200
+    assert _get(client).status_code == 401
+    assert _advertised(client)
+    assert MANIFEST_TOKEN in seen
