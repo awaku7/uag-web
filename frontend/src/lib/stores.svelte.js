@@ -312,7 +312,7 @@ function handleWsMessage(data) {
         if (existingIndex >= 0) {
           // Replace the local echo (or duplicate replay) with the server's canonical message.
           _state.messages = _state.messages.map((item, index) =>
-            index === existingIndex ? withLocalPreviews(message, item) : item,
+            index === existingIndex ? message : item,
           );
         } else {
           _state.messages = [..._state.messages, message];
@@ -401,20 +401,6 @@ function withoutUploadedBytes(attachment) {
   if (!attachment?.data_url || !(attachment.saved_path || attachment.path)) return attachment;
   const { data_url: _bytes, ...rest } = attachment;
   return rest;
-}
-
-// The server cannot show an uploaded file again after :cd left its folder.
-function withLocalPreviews(message, echo) {
-  if (!message?.attachments?.length || !echo?.attachments?.length) return message;
-  return {
-    ...message,
-    attachments: message.attachments.map((attachment, index) => {
-      const local = echo.attachments[index];
-      return attachment.data_url || !local?.data_url || local.name !== attachment.name
-        ? attachment
-        : { ...attachment, data_url: local.data_url };
-    }),
-  };
 }
 
 export function sendUserInput(text, attachments) {
