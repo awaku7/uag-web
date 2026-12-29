@@ -21,6 +21,7 @@ from uagent.i18n import _
 from uagent import util_tools as tools_util
 from .app import STATIC_DIR, app
 from .rooms import web_manager
+from .upload_staging import remember_upload_dir
 
 
 def _authorize_room_request(request: Request, room_id: str) -> None:
@@ -99,6 +100,7 @@ async def upload_files(
         base = os.path.abspath(room_obj.base_dir)
         upload_root = os.path.join(base, ".uagent_web_uploads", raw_room_id)
         os.makedirs(upload_root, exist_ok=True)
+        remember_upload_dir(room_obj, upload_root)
 
         saved: list[dict[str, Any]] = []
         for upload in files or []:
