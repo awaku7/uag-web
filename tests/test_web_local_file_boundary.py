@@ -3,7 +3,14 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from uag_web import routes_pages
 from uag_web.server import app
+
+
+def _trust(monkeypatch) -> None:
+    monkeypatch.setattr(
+        routes_pages.web_manager, "execution_profile", "local_trusted", raising=False
+    )
 
 
 def test_local_file_accepts_files_inside_workdir(tmp_path, monkeypatch):
@@ -14,6 +21,7 @@ def test_local_file_accepts_files_inside_workdir(tmp_path, monkeypatch):
     outside = tmp_path / "outside.txt"
     outside.write_text("private", encoding="utf-8")
     monkeypatch.chdir(workdir)
+    _trust(monkeypatch)
 
     with TestClient(app) as client:
         relative = client.get("/local-file", params={"path": "notes.txt"})
@@ -44,6 +52,7 @@ def test_local_file_rejects_symlinks_outside_workdir(tmp_path, monkeypatch):
         pytest.skip("symlinks are unavailable on this platform")
 
     monkeypatch.chdir(workdir)
+    _trust(monkeypatch)
     with TestClient(app) as client:
         denied = client.get("/local-file", params={"path": "external/secret.txt"})
         assert denied.status_code == 403
