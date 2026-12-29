@@ -312,7 +312,7 @@ function handleWsMessage(data) {
         if (existingIndex >= 0) {
           // Replace the local echo (or duplicate replay) with the server's canonical message.
           _state.messages = _state.messages.map((item, index) =>
-            index === existingIndex ? message : item,
+            index === existingIndex ? withLocalPreviews(message, item) : item,
           );
         } else {
           _state.messages = [..._state.messages, message];
@@ -394,6 +394,29 @@ export function onMessage(type, handler) {
   return () => { delete messageHandlers[type]; };
 }
 
+// The server has the uploaded file and reads it from there. Sending its bytes
+// back would only fill the message, which has a size limit: a few photos were
+// enough to close the connection and lose the message.
+function withoutUploadedBytes(attachment) {
+  if (!attachment?.data_url || !(attachment.saved_path || attachment.path)) return attachment;
+  const { data_url: _bytes, ...rest } = attachment;
+  return rest;
+}
+
+// The server cannot show an uploaded file again after :cd left its folder.
+function withLocalPreviews(message, echo) {
+  if (!message?.attachments?.length || !echo?.attachments?.length) return message;
+  return {
+    ...message,
+    attachments: message.attachments.map((attachment, index) => {
+      const local = echo.attachments[index];
+      return attachment.data_url || !local?.data_url || local.name !== attachment.name
+        ? attachment
+        : { ...attachment, data_url: local.data_url };
+    }),
+  };
+}
+
 export function sendUserInput(text, attachments) {
   stopAvatar('new_input');
   const ws = _state.ws;
@@ -405,7 +428,7 @@ export function sendUserInput(text, attachments) {
     ws.send(JSON.stringify({
       type: 'user_input',
       text,
-      attachments: safeAttachments,
+      attachments: safeAttachments.map(withoutUploadedBytes),
       client_message_id: clientMessageId,
     }));
   } catch (_) {
