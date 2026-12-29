@@ -253,6 +253,177 @@ def test_web_request_delivery_runs_worker_turn(monkeypatch, tmp_path):
     assert _failure_notices(room) == []
 
 
+def _reply_adapter(monkeypatch, room, answer: str | None):
+    """An adapter whose worker answers a turn; returns the replies it sends."""
+    adapter = WebLocalMessagingAdapter(
+        room, "alice", "project-a", connection=_FakeConnection()
+    )
+    sent: list = []
+    adapter.runtime = SimpleNamespace(
+        reply_to_request=lambda message, *, text, outcome: sent.append((outcome, text))
+    )
+
+    def _worker(room, user_input, *_args, **_kwargs):
+        room.add_message({"role": "user", "content": user_input})
+        if answer is not None:
+            room.add_message({"role": "assistant", "content": answer})
+
+    monkeypatch.setattr("uag_web.agent_worker.run_agent_worker", _worker)
+    return adapter, sent
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ("It passes.", ("completed", "It passes.")),
+        ("[FATAL] Web worker error.\nTraceback /secret/path", ("failed", "")),
+        ("[INTERRUPT] Stopped by user.", ("interrupted", "")),
+        (None, ("failed", "")),
+    ],
+)
+def test_web_request_turn_is_answered(monkeypatch, tmp_path, answer, expected):
+    room = _FakeRoom(str(tmp_path))
+    room.add_message({"role": "assistant", "content": "earlier private answer"})
+    adapter, sent = _reply_adapter(monkeypatch, room, answer)
+    adapter._handle_event(_REQUEST_EVENT)
+    assert sent == [expected]
+
+
+@pytest.mark.parametrize(
+    ("added", "expected"),
+    [
+        # Another turn started before the answer was read.
+        (
+            [
+                {"role": "assistant", "content": "It passes."},
+                {
+                    "role": "user",
+                    "content": "private question",
+                    "_uagent_turn_start": True,
+                },
+                {"role": "assistant", "content": "private answer"},
+            ],
+            ("completed", "It passes."),
+        ),
+        (
+            [
+                {
+                    "role": "user",
+                    "content": "private question",
+                    "_uagent_turn_start": True,
+                },
+                {"role": "assistant", "content": "private answer"},
+            ],
+            ("failed", ""),
+        ),
+        # The round loop's own user message does not end the turn.
+        (
+            [
+                {"role": "assistant", "content": "Let me draw."},
+                {"role": "tool", "content": "raw"},
+                {"role": "user", "content": "Check the picture."},
+                {"role": "assistant", "content": "It is ready."},
+            ],
+            ("completed", "It is ready."),
+        ),
+        # The turn stopped after a tool call without a final answer.
+        (
+            [
+                {"role": "assistant", "content": "Let me look."},
+                {"role": "tool", "content": "raw"},
+            ],
+            ("failed", ""),
+        ),
+    ],
+)
+def test_web_turn_result_is_limited_to_the_request(added, expected):
+    messages = [
+        {"role": "assistant", "content": "earlier"},
+        {"role": "user", "content": "request"},
+        *added,
+    ]
+    assert WebLocalMessagingAdapter._turn_result("request", messages) == expected
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        # A UserPromptSubmit hook's reason looks like an answer in the room.
+        ("blocked", ("rejected", "")),
+        # The round loop returns normally after a stop or an LLM error.
+        ("interrupted", ("interrupted", "")),
+        ("error", ("failed", "")),
+    ],
+)
+def test_web_turn_that_ended_early_is_not_an_answer(
+    monkeypatch, tmp_path, reason, expected
+):
+    room = _FakeRoom(str(tmp_path))
+    adapter, sent = _reply_adapter(monkeypatch, room, "text")
+    from uag_web import agent_worker
+
+    worker = agent_worker.run_agent_worker
+
+    def _ends_early(room, *args, **kwargs):
+        worker(room, *args, **kwargs)
+        room.last_turn_reason = reason
+
+    monkeypatch.setattr(agent_worker, "run_agent_worker", _ends_early)
+    adapter._handle_event(_REQUEST_EVENT)
+    assert sent == [expected]
+    # The next turn does not inherit the reason.
+    monkeypatch.setattr(agent_worker, "run_agent_worker", worker)
+    adapter._handle_event(_REQUEST_EVENT)
+    assert sent[1] == ("completed", "text")
+
+
+def test_web_repeated_request_gets_the_new_answer():
+    start = {"_uagent_turn_start": True}
+    messages = [
+        {"role": "user", "content": "request", **start},
+        {"role": "assistant", "content": "old"},
+        {"role": "user", "content": "other", **start},
+        {"role": "assistant", "content": "private"},
+        {"role": "user", "content": "request", **start},
+        {"role": "assistant", "content": "new"},
+    ]
+    result = WebLocalMessagingAdapter._turn_result("request", messages)
+    assert result == ("completed", "new")
+
+
+def test_web_request_that_cannot_start_is_answered(monkeypatch, tmp_path):
+    room = _FakeRoom(str(tmp_path))
+    adapter, sent = _reply_adapter(monkeypatch, room, "unused")
+    adapter.connection.make_turn_error = PermissionError("expired")
+    adapter._handle_event(_REQUEST_EVENT)
+    assert sent == [("rejected", "")]
+    assert len(_failure_notices(room)) == 1
+
+
+@pytest.mark.parametrize("can_start", [True, False])
+def test_web_reply_runs_a_turn_or_is_shown(monkeypatch, tmp_path, can_start):
+    room = _FakeRoom(str(tmp_path))
+    adapter, sent = _reply_adapter(monkeypatch, room, "Thanks.")
+    if not can_start:
+        adapter.connection.make_turn_error = PermissionError("expired")
+    adapter._handle_event(
+        {
+            "kind": "local_reply_received",
+            "message": {
+                "sender_endpoint_id": "cli:worker",
+                "body": "It passes.",
+                "outcome": "completed",
+            },
+        }
+    )
+    assert "It passes." in room.messages[0]["content"]
+    assert [item["role"] for item in room.messages] == (
+        ["user", "assistant"] if can_start else ["assistant"]
+    )
+    # The answer to a reply is never sent back.
+    assert sent == []
+
+
 def test_web_request_delivery_waits_for_busy_room(monkeypatch, tmp_path):
     room = _FakeRoom(str(tmp_path))
     connection = _FakeConnection()
@@ -473,3 +644,144 @@ def test_web_peer_status_is_displayed_without_starting_agent_turn(
     finally:
         runtime.stop()
         store.unregister_endpoint("web:sender")
+
+
+async def _async_noop(*_args, **_kwargs):
+    return None
+
+
+def test_websocket_connect_starts_local_messaging_for_precreated_private_room(
+    monkeypatch,
+):
+    """Local messaging must start even when the room already exists.
+
+    create_my_private_room() creates the room via get_room() before the
+    first WebSocket connect, so get_or_create_room reports
+    room_created=False on connect. Gating the local-messaging start on
+    room_created would leave API-created private rooms without it.
+    """
+    import asyncio
+    import json
+
+    from fastapi import WebSocketDisconnect
+
+    from uagent.runtime import local_messaging as runtime_local_messaging
+    from uagent.runtime.identity_context import IdentityContext
+    from uag_web import local_messaging as web_local_messaging
+    from uag_web import routes_ws
+    from uag_web.rooms import WebRoom
+
+    room = WebRoom("api-created-room")
+    room.connect = _async_noop
+    room.disconnect = lambda _socket: None
+    monkeypatch.setattr(
+        routes_ws.web_manager,
+        "get_or_create_room",
+        lambda _room_id: (room, False),
+    )
+    monkeypatch.setattr(routes_ws, "validate_websocket_origin", lambda _ws: None)
+    monkeypatch.setattr(
+        routes_ws, "trusted_ingress_carrier_for_request", lambda _ws: object()
+    )
+    monkeypatch.setattr(
+        routes_ws, "_bootstrap_room_on_connect", lambda _room, **_kwargs: None
+    )
+    monkeypatch.setattr(routes_ws.core, "session_store", None, raising=False)
+    monkeypatch.setattr(
+        runtime_local_messaging, "local_messaging_enabled", lambda: True
+    )
+    started = []
+    monkeypatch.setattr(
+        web_local_messaging,
+        "start_web_local_messaging",
+        lambda started_room, _connection: started.append(started_room),
+    )
+
+    identity = IdentityContext("alice", True, "oidc")
+
+    class Connection:
+        session_id = "session-a"
+        private_session = True
+        project_id = "project-a"
+
+        def __init__(self):
+            self.identity = identity
+
+        def validate_authentication_configuration(self):
+            return None
+
+        def validate_room_access(self, *, touch_activity=True):
+            return None
+
+        def make_turn(self, **_kwargs):
+            return None
+
+    monkeypatch.setattr(
+        routes_ws, "resolve_web_connection", lambda _ws, _room_id: Connection()
+    )
+
+    class Socket:
+        query_params = {"room": "api-created-room", "lang": "en"}
+
+        def __init__(self):
+            self.sent = False
+
+        async def receive_text(self):
+            if self.sent:
+                raise WebSocketDisconnect(code=1000)
+            self.sent = True
+            return json.dumps({"type": "ping"})
+
+        async def close(self, code=1000):
+            return None
+
+    asyncio.run(routes_ws.websocket_endpoint(Socket()))
+    assert started == [room]
+
+
+def test_concurrent_starts_create_only_one_adapter(monkeypatch, tmp_path):
+    """Two simultaneous connects for one room must share a single adapter.
+
+    Without per-room serialization both starts pass the existing-adapter
+    check before either publishes, so each builds its own adapter and
+    runtime; the one that loses the assignment race leaks its endpoint
+    and delivery thread. Slowing adapter startup makes the overlap
+    deterministic.
+    """
+    monkeypatch.setenv("UAGENT_STATE_DIR", str(tmp_path))
+    monkeypatch.delenv("UAGENT_LOCAL_MESSAGING", raising=False)
+    room = SimpleNamespace(
+        room_id="private-room",
+        private_session=True,
+        project_id="project-a",
+    )
+    original_start = WebLocalMessagingAdapter.start
+    start_calls = []
+
+    def slow_start(self):
+        start_calls.append(self)
+        time.sleep(0.2)
+        return original_start(self)
+
+    monkeypatch.setattr(WebLocalMessagingAdapter, "start", slow_start)
+    results = []
+    errors = []
+
+    def run_start():
+        try:
+            results.append(start_web_local_messaging(room, _Connection()))
+        except Exception as exc:  # pragma: no cover - failure path
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run_start) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+    try:
+        assert not errors
+        assert len(start_calls) == 1
+        assert len(results) == 2
+        assert results[0][0] is results[1][0]
+    finally:
+        stop_web_local_messaging(room)

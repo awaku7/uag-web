@@ -74,3 +74,15 @@ def test_no_base_dir_never_reads_local_files(tmp_path):
     out = _enrich_message_attachments(msg)
     (att,) = out["attachments"]
     assert "data_url" not in att
+
+
+def test_tool_message_relative_escape_is_not_inlined(tmp_path):
+    room = tmp_path / "room"
+    room.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside")
+    msg = {"role": "tool", "content": _envelope("../outside.txt")}
+    out = _enrich_message_attachments(msg, str(room))
+    (att,) = out["attachments"]
+    assert "data_url" not in att
+    assert "path" not in att

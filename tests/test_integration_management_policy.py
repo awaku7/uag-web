@@ -122,6 +122,52 @@ def test_missing_policy_file_is_reported(client, tmp_path):
     assert not (tmp_path / "policy.yaml").exists()
 
 
+@needs_policy_api
+def test_pairing_file_enables_the_api_without_a_restart(client, monkeypatch, tmp_path):
+    from uagent import admin_pairing
+
+    for name in (
+        "UAGENT_MANAGEMENT_API_TOKEN",
+        "UAGENT_MANAGEMENT_POLICY_READ_TOKEN",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_HEADERS",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    def export(name, **kwargs):
+        output = tmp_path / name
+        admin_pairing.export_pairing(
+            uag_url="http://127.0.0.1:8000",
+            admin_url="http://127.0.0.1:8088",
+            output=output,
+            **kwargs,
+        )
+        return json.loads(output.read_text(encoding="utf-8"))
+
+    assert _get(client, token=export("off.json")["manifest_bearer"]).status_code == 404
+    paired = export("on.json", policy=True)
+    assert _get(client, token=paired["policy_bearer"]).status_code == 200
+    assert _get(client, token=paired["manifest_bearer"]).status_code == 401
+    manifest = _get(client, MANIFEST, paired["manifest_bearer"]).json()
+    assert "policy.read" in manifest["capabilities"]
+
+
+@pytest.mark.parametrize("token", [MANIFEST_TOKEN, READ_TOKEN, "too-short"])
+def test_weak_or_shared_token_disables_the_api(client, monkeypatch, token):
+    monkeypatch.setenv("UAGENT_MANAGEMENT_READ_TOKEN", READ_TOKEN)
+    monkeypatch.setenv("UAGENT_MANAGEMENT_READ_PRINCIPAL", "owner")
+    monkeypatch.setenv("UAGENT_MANAGEMENT_READ_PROJECT_ID", "project")
+    assert _get(client).status_code == 200
+
+    monkeypatch.setenv("UAGENT_MANAGEMENT_POLICY_READ_TOKEN", token)
+    response = _get(client, token=token)
+    assert response.status_code == 503
+    assert response.json() == {"error": "read API misconfigured"}
+    assert not _advertised(client)
+
+
 def test_older_uag_does_not_offer_the_api(client, monkeypatch):
     # None makes the import fail as it does with a release without the module.
     monkeypatch.setitem(sys.modules, "uagent.runtime.policy_read_api", None)
