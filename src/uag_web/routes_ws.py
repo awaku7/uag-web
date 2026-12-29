@@ -43,6 +43,7 @@ from .history import (
     _restore_private_room_session,
 )
 from .io import _web_server_log
+from .upload_staging import own_uploads
 from .rooms import (
     _broadcast_modes_all,
     _handle_mode_command,
@@ -250,7 +251,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         run_agent_worker,
                         room,
                         user_text,
-                        payload.get("attachments"),
+                        own_uploads(payload.get("attachments"), room),
                     ),
                     {
                         "project_path": worker_dir,
