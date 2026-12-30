@@ -40,6 +40,7 @@ from uagent.runtime.identity_context import (
 )
 from uagent.runtime.round_outcome import project_round_outcome, round_outcome_event
 from uagent.runtime.memory_projection import memory_projection_access_is_current
+from uagent.runtime.time_context import stamp_user_time
 from uagent.image_session import build_image_session_message
 from uagent.llm_helpers import LLMWaitInterrupted
 from .helpers import _save_input_history
@@ -990,6 +991,7 @@ def run_agent_worker(
             else:
                 _log_scope = nullcontext()
             with _log_scope:
+                stamp_user_time(user_msg, core)
                 core.log_message(user_msg)
 
             # History/instructions may already be initialized on websocket connect.
