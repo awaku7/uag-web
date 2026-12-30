@@ -33,9 +33,9 @@ SDK・モデル・素材は独自ライセンスで、アプリ内利用は許�
 個人の利用環境で公式配布元から取得して使います。素材を公開・共有サーバーで配信する
 運用や、配布物への同梱を行う場合は事前に権利者への確認が必要です。
 
-- [ZEN-LipSyncライセンス1.0](https://github.com/zenryokukikai/zen-lipsync/blob/v1.1.0/LICENSE.md): 3章のクレジット・改変/再配布禁止と4章の標準アバター利用条件。
-- [ZEN-TTSライセンス1.0](https://github.com/zenryokukikai/zen-tts/blob/v1.2.0/LICENSE.md): 3章のクレジット・改変/再配布禁止。
-- [SDKの第三者ライセンス](https://github.com/zenryokukikai/zen-lipsync/blob/v1.1.0/THIRD_PARTY_NOTICES.md)と[TTSの第三者ライセンス](https://github.com/zenryokukikai/zen-tts/blob/v1.2.0/THIRD_PARTY_NOTICES.md)も公式取得物に保持します。
+- [ZEN-LipSyncライセンス1.0](https://github.com/zenryokukikai/zen-lipsync/blob/v1.7.0/LICENSE.md): 3章のクレジット・改変/再配布禁止と4章の標準アバター利用条件。
+- [ZEN-TTSライセンス1.0](https://github.com/zenryokukikai/zen-tts/blob/v1.4.0/LICENSE.md): 3章のクレジット・改変/再配布禁止。
+- [SDKの第三者ライセンス](https://github.com/zenryokukikai/zen-lipsync/blob/v1.7.0/THIRD_PARTY_NOTICES.md)と[TTSの第三者ライセンス](https://github.com/zenryokukikai/zen-tts/blob/v1.4.0/THIRD_PARTY_NOTICES.md)も公式取得物に保持します。
 
 GitとNode.js/npmを用意します。公式SDKの推奨はNode.js 26.12.1以上です。
 `uag-web`のチェックアウト先で実行します（Windows / Linux / macOS共通）。
@@ -46,16 +46,17 @@ uagav
 ```
 
 既定の取得先はホームディレクトリの`.uagav/zen`です。
-ZEN-TTS **v1.2.0**、ZEN-LipSyncとアバター素材 **v1.1.0** の公式コミットを
+ZEN-TTS **v1.4.0**、ZEN-LipSync **v1.7.0**、アバター素材 **v1.3.0** の公式コミットを
 固定し、ソースを改変せずビルドします。4種類の音声モデル（カイを含む）は
-ZEN-TTS v1.2.0の公式CDNから取得し、公開SHA-256を照合してから配置します。
-約230MB以上の素材に加え、ビルド用のディスク容量が必要です。
+ZEN-TTS v1.3.0の公式CDNから取得し、公開SHA-256を照合してから配置します
+（ZEN-TTS 1.4.0の声ファイルは1.3.0と同じで、CDNでもv1.3.0として配布されています）。
+約330MB以上の素材に加え、ビルド用のディスク容量が必要です。
 
-すでにv1.1.0のZEN-TTSをこのディレクトリに配置している場合も、
+すでに以前の固定版（ZEN-TTS v1.1.0 / v1.2.0、ZEN-LipSync v1.1.0、
+アバター素材 v1.1.0）をこのディレクトリに配置している場合も、
 `python scripts/setup_avatar.py` を再実行してください。
-未改変で公式v1.1.0のコミットにあるZEN-TTSだけをv1.2.0に更新し、
+未改変で以前の公式コミットにあるチェックアウトだけを新しい固定版に更新し、
 4種類の新しい音声モデルを検証・差し替えます。
-ZEN-LipSyncとアバター素材は現在の最新版v1.1.0のままです。
 改変済みや未知のコミットのチェックアウトは上書きせず、エラーで停止します。
 更新はアバター機能を停止した状態で行い、完了後に`uagav`を再起動してください。
 初回取得とSDKビルドにはネット接続が必要ですが、配置後のSDK・TTS・アバター処理は
@@ -72,8 +73,8 @@ ZEN-LipSyncとアバター素材は現在の最新版v1.1.0のままです。
   WebGPUが必要です。非対応環境でも既存のテキストチャットは利用できます。
 - 返答の確定後、文ごとに音声を合成して口パク付きで読み上げます。コードブロックと画像URLは
   読み上げません。LLMのトークン到着中に読み上げる機能はまだありません。
-- ZEN-TTS v1.2.0は合成APIに話速（0.5〜1.5倍）やピッチ（-6〜+12半音）、
-  辞書等の機能を追加していますが、uag-webの画面からはまだ設定できません。
+- ZEN-TTS v1.4.0の合成APIには話速（0.5〜1.5倍）やピッチ（-6〜+12半音）、
+  辞書等の機能がありますが、uag-webの画面からはまだ設定できません。
   現行の既定値のまま音声合成します。
 - 「ZEN-TTS」のトグルスイッチで**CPU（既定）／WebGPU**を選択できます。切替は音声合成だけに適用され、
   リップシンクはどちらでもWebGPUを使います。アバター使用中に切り替えるとSDK・音声モデルを再初期化し、
@@ -138,7 +139,7 @@ performance.getEntriesByType('measure')
   （ネットワーク・サーバー待機・LLM推論・ツール実行を含み、LLM単体の時間ではありません）
 - `uagav:final-to-first-tts-chunk`：回答確定から最初の音声PCMチャンク生成まで
   （実際にスピーカーから音が出る時刻ではありません）
-ZEN-LipSync v1.1.0の`speechstart`は、SDKが音声ストリームの処理を始めた時点で
+ZEN-LipSyncの`speechstart`は、SDKが音声ストリームの処理を始めた時点で
 発火し、実際のPCM合成・スピーカー再生より**前**の場合があります。
 そのため、実音声再生開始までの時間と誤解される`uagav:final-to-speech-start`計測は廃止しました。
 

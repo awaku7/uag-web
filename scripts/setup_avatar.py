@@ -10,25 +10,38 @@ import tempfile
 from urllib.request import Request, urlopen
 
 SOURCES = {
-    "sdk": ("zen-lipsync", "v1.1.0", "ebecdf09261ac137487d9b08d42e8aaeddb2ae98"),
-    "tts": ("zen-tts", "v1.2.0", "34fc2288e682bc87a6fccaf8d158c5c0647adccc"),
+    "sdk": ("zen-lipsync", "v1.7.0", "ed588448a7fa69b45dfd3ca3969d4dc1e6137336"),
+    "tts": ("zen-tts", "v1.4.0", "16b12ff6a3eec71ab0bcc7054b5901f5ff3b25cc"),
     "avatars": (
         "zen-lipsync-avatars",
-        "v1.1.0",
-        "577fb04aba6e3bf006b39670cf4fd6884ae62266",
+        "v1.3.0",
+        "9c9eebf4f54175a8e39dfd4837addd21b0799d38",
     ),
 }
-PREVIOUS_TTS_COMMIT = "eda96c40f7d811406e1ff908120fa19b787dc53d"
+# Unchanged checkouts of these previously pinned commits are upgraded in
+# place; modified or unknown checkouts are never overwritten.
+PREVIOUS_COMMITS = {
+    "sdk": ("ebecdf09261ac137487d9b08d42e8aaeddb2ae98",),
+    "tts": (
+        "eda96c40f7d811406e1ff908120fa19b787dc53d",
+        "34fc2288e682bc87a6fccaf8d158c5c0647adccc",
+    ),
+    "avatars": ("577fb04aba6e3bf006b39670cf4fd6884ae62266",),
+}
+# ZEN-TTS 1.4.0 keeps the 1.3.0 voice files; upstream distributes them
+# under the v1.3.0 directory (see ZTM_BASE_URL in zen-tts src/version.ts).
+MODELS_BASE_URL = "https://tts-models.zenryoku.work/v1.3.0"
 MODELS = {
-    "marine": "c5f5ff04d43c3a742790856f4639f6d801e5c9a951a4f11ae800775fa0ed11d5",
-    "hashiro": "6b85821342690767c0156a3f2c390f05589ae91291c24cca545880f8d2c5b348",
-    "kai": "c6f741f7269736de3abb063215f1f9a032aa5fc06a4e576f38accb407b04fdc4",
-    "kikka": "277cbd80a4fbff93988ff3b382fc29c8de98749a2c1cb1a8d6e0cc9e2fc869c8",
+    "marine": "c7bdad381540d33f90aa60b255520051b04d6ce84c66e0fbc8d8ed3cdec3a4dd",
+    "hashiro": "17d8f69ae8c45c3390ca06f15f30b7bc15c8be74d76c35ca0b9fe30851895433",
+    "kai": "1c9bbd2113900262b8f74dfcfafe2e61fd3a7cf184b91d76edcd96dd4ff6444a",
+    "kikka": "81f3068e883f83ac5c0e7a84b6e0b06ca6ef1f0de05e7a136d94bed18845437b",
 }
 
 
 def ensure_source(name, repo, tag, expected_commit, target):
-    """Use an exact upstream commit; upgrade only an unchanged ZEN-TTS 1.1.0."""
+    """Use an exact upstream commit; upgrade only an unchanged checkout of
+    a previously pinned release of the same source."""
     if not target.exists():
         subprocess.run(
             [
@@ -53,7 +66,7 @@ def ensure_source(name, repo, tag, expected_commit, target):
         raise RuntimeError(
             f"Modified upstream resources in {target}; use a fresh directory."
         )
-    if name == "tts" and actual == PREVIOUS_TTS_COMMIT:
+    if actual in PREVIOUS_COMMITS.get(name, ()):
         subprocess.run(
             ["git", "fetch", "--depth", "1", "origin", f"refs/tags/{tag}"],
             cwd=target,
@@ -89,16 +102,16 @@ def main():
             "Git and Node.js/npm are required (upstream recommends Node 26.12.1+)."
         )
     print(
-        "Installing ZEN-LipSync 1.1.0 / ZEN-TTS 1.2.0 for local use only; "
+        "Installing ZEN-LipSync 1.7.0 / ZEN-TTS 1.4.0 for local use only; "
         "no redistribution or modification.",
         flush=True,
     )
     print(
-        "Terms: https://github.com/zenryokukikai/zen-lipsync/blob/v1.1.0/LICENSE.md",
+        "Terms: https://github.com/zenryokukikai/zen-lipsync/blob/v1.7.0/LICENSE.md",
         flush=True,
     )
     print(
-        "Terms: https://github.com/zenryokukikai/zen-tts/blob/v1.2.0/LICENSE.md",
+        "Terms: https://github.com/zenryokukikai/zen-tts/blob/v1.4.0/LICENSE.md",
         flush=True,
     )
     root.mkdir(parents=True, exist_ok=True)
@@ -133,7 +146,7 @@ def main():
             try:
                 with urlopen(
                     Request(
-                        f"https://tts-models.zenryoku.work/v1.2.0/{voice}.ztm",
+                        f"{MODELS_BASE_URL}/{voice}.ztm",
                         headers={"User-Agent": "uagav/0.1"},
                     ),
                     timeout=60,
