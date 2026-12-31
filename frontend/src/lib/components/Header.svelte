@@ -33,6 +33,7 @@
   <div class="flex items-center gap-3 min-w-0">
     <img src="/static/uag-logo.svg" alt="uag - Universal AI Gateway" class="h-10 w-auto rounded-lg shrink-0" />
     <h1 class="text-lg font-bold tracking-tight shrink-0" style="background:linear-gradient(135deg, var(--accent), #8b5cf6);-webkit-background-clip:text;-webkit-text-fill-color:transparent;">{t('title')}</h1>
+    <span class="text-xs font-mono font-semibold px-1.5 py-0.5 rounded shrink-0" style="color:var(--accent);background:var(--accent-subtle);" title="uagav: the standalone uag-web host (not the UAG built-in Web UI)">uagav</span>
     <span class="text-xs font-mono hidden sm:inline truncate" style="color:var(--text-tertiary);">{getRoomId()}</span>
     <span class="text-xs font-mono ml-2 px-1.5 py-0.5 rounded" style="color:var(--accent);background:var(--accent-subtle);">{status.workdir ? `workdir: ${status.workdir}` : ''}</span>
   </div>
